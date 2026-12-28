@@ -10,6 +10,10 @@ on:
       head_sha:
         required: true
         type: string
+      placeholder:
+        description: Mark the protected default-branch image as the preview placeholder
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -34,11 +38,19 @@ jobs:
           ref: ${{ inputs.head_sha }}
           persist-credentials: false
       - name: Build the exact revision
+        shell: bash
         env:
           HEAD_SHA: ${{ inputs.head_sha }}
+          PLACEHOLDER: ${{ inputs.placeholder }}
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-          docker build --platform linux/amd64 --build-arg "APP_REVISION=$HEAD_SHA" -t pr2-candidate:release .
+          if [[ "$PLACEHOLDER" == true ]]; then
+            test "$HEAD_SHA" = "$GITHUB_SHA"
+          fi
+          docker build --platform linux/amd64 --provenance=false \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --build-arg "APP_REVISION=$HEAD_SHA" \
+            --build-arg "APP_PLACEHOLDER=$PLACEHOLDER" -t pr2-candidate:release .
           docker save pr2-candidate:release -o "${RUNNER_TEMP}/candidate.tar"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -59,6 +71,7 @@ jobs:
           name: candidate
           path: ${{ runner.temp }}
       - name: Publish to the repository package and record the digest
+        shell: bash
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ inputs.deployment_id }}
@@ -69,7 +82,7 @@ jobs:
           docker load -i "${RUNNER_TEMP}/candidate.tar"
           docker tag pr2-candidate:release "$tagged"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$tagged" | tee "${RUNNER_TEMP}/publish.log"
+          docker push --platform linux/amd64 "$tagged" | tee "${RUNNER_TEMP}/publish.log"
           digest="$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size:.*$/\1/p' "${RUNNER_TEMP}/publish.log")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           jq -n --arg id "$RELEASE_ID" --argjson repo "$GITHUB_REPOSITORY_ID" \
