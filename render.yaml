@@ -27,9 +27,9 @@ services:
       - key: PR_AGENT_GITHUB_OAUTH_CLIENT_SECRET
         sync: false
       - key: PR_AGENT_GITHUB_ALLOWED_USER_IDS
-        sync: false
+        value: "179300102"
       - key: PR_AGENT_GITHUB_REVIEWER_IDS
-        sync: false
+        value: "179300102"
       - key: PR_AGENT_RELEASE_REPOSITORY_ID
         value: "1515457224"
       - key: PR_AGENT_RELEASE_REPOSITORY
@@ -37,34 +37,14 @@ services:
       - key: PR_AGENT_RELEASE_IMAGE
         value: "ghcr.io/pyara-singh/pr2-demo"
       - key: PR_AGENT_PREVIEW_SERVICE_ID
-        sync: false
+        value: "srv-dcp9s4ajnfac73cjisi0"
       - key: PR_AGENT_PREVIEW_URL
-        sync: false
+        value: "https://pr2-preview-dkbn.onrender.com"
       - key: PR_AGENT_STAGING_SERVICE_ID
-        sync: false
+        value: "srv-dcp9s4ajnfac73cjisk0"
       - key: PR_AGENT_STAGING_URL
-        sync: false
+        value: "https://pr2-staging-dkbn.onrender.com"
       - key: PR_AGENT_PLACEHOLDER_SHA
         value: "f522188f8fe3609f9d22e5f079c8a87478e8f837"
       - key: PR_AGENT_PLACEHOLDER_DIGEST
         value: "sha256:b83533807e18f2d1815bae33daef9a01968b58d989bd9b25e7c5d47732920274"
-  - type: web
-    name: pr2-preview
-    runtime: image
-    plan: free
-    healthCheckPath: /healthz
-    image:
-      url: ghcr.io/pyara-singh/pr2-demo@sha256:b83533807e18f2d1815bae33daef9a01968b58d989bd9b25e7c5d47732920274
-    envVars:
-      - key: APP_ENV
-        value: preview
-  - type: web
-    name: pr2-staging
-    runtime: image
-    plan: free
-    healthCheckPath: /healthz
-    image:
-      url: ghcr.io/pyara-singh/pr2-demo@sha256:b83533807e18f2d1815bae33daef9a01968b58d989bd9b25e7c5d47732920274
-    envVars:
-      - key: APP_ENV
-        value: staging
