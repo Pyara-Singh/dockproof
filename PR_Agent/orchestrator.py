@@ -22,6 +22,7 @@ from PR_Agent.github import GitHubClient, format_review_comment
 from PR_Agent.knowledge import build_knowledge_store
 from PR_Agent.llm import build_llm_provider
 from PR_Agent.models import AgentTask, Decision, TaskStatus
+from PR_Agent.release_models import ReviewSnapshot
 from PR_Agent.repository import (
     complete_review,
     fail_review,
@@ -89,6 +90,7 @@ class ReviewOrchestrator:
                 [(agent.role, agent.title) for agent in self.agents],
             )
             pull_request = review.pull_request
+            snapshot = await session.get(ReviewSnapshot, review.id)
             scenario = ""
             if pull_request.repository == "PR_Agent/demo" and pull_request.head_ref.startswith(
                 "demo/"
@@ -105,7 +107,10 @@ class ReviewOrchestrator:
                 base_ref=pull_request.base_ref,
                 head_ref=pull_request.head_ref,
                 diff=pull_request.diff,
-                metadata={"scenario": scenario} if scenario else {},
+                metadata={"scenario": scenario} if scenario else {
+                    "managed": snapshot is not None,
+                    "execute": snapshot.eligible if snapshot else True,
+                },
             )
             return {
                 "context": context,

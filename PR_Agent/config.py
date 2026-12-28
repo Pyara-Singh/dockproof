@@ -25,6 +25,37 @@ class Settings(BaseSettings):
     github_token: str = ""
     github_comments_enabled: bool = False
 
+    app_mode: Literal["local", "hosted"] = "local"
+    release_provider: Literal["off", "fake", "render"] = "off"
+    release_repository_id: int = 0
+    release_repository: str = ""
+    release_branch: str = "main"
+    release_workflow: str = "build-release.yml"
+    release_head_prefix: str = "demo/"
+    release_image: str = ""
+    preview_service_id: str = ""
+    preview_url: str = ""
+    staging_service_id: str = ""
+    staging_url: str = ""
+    placeholder_digest: str = ""
+    placeholder_sha: str = ""
+    preview_ttl_minutes: int = Field(default=60, ge=1, le=1440)
+    release_deadline_minutes: int = Field(default=30, ge=1, le=120)
+    render_api_key: str = ""
+    github_oauth_client_id: str = ""
+    github_oauth_client_secret: str = ""
+    github_allowed_user_ids: str = ""
+    github_reviewer_ids: str = ""
+    release_test_command: str = ""
+
+    @property
+    def allowed_user_ids(self) -> set[int]:
+        return {int(value) for value in self.github_allowed_user_ids.split(",") if value.strip()}
+
+    @property
+    def reviewer_ids(self) -> set[int]:
+        return {int(value) for value in self.github_reviewer_ids.split(",") if value.strip()}
+
     sandbox_backend: Literal["docker", "local", "disabled"] = "docker"
     allow_local_execution: bool = False
     sandbox_image: str = "gcc:14"

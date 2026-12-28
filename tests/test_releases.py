@@ -1,0 +1,350 @@
+import hashlib
+import hmac
+import io
+import json
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from PR_Agent.api import app
+from PR_Agent.config import get_settings
+from PR_Agent.database import SessionFactory
+from PR_Agent.models import utcnow
+from PR_Agent.release_models import Environment, ReleaseJob, ReviewSnapshot
+from PR_Agent.release_providers import (
+    Observation,
+    ProviderFailure,
+    Providers,
+    render_image_matches,
+    validate_artifact,
+)
+from PR_Agent.release_worker import ReleaseWorker
+
+API = "/api/v1"
+ORIGIN = "http://localhost:3000"
+
+
+def test_release_artifact_and_resolved_render_digest():
+    digest = "sha256:" + "e" * 64
+    base = {
+        "github_repository_id": 12,
+        "deployment_id": "sample",
+        "head_sha": "a" * 40,
+        "image_digest": digest,
+    }
+
+    def artifact(**changes):
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as archive:
+            archive.writestr("release.json", json.dumps({**base, **changes}))
+        return output.getvalue()
+
+    assert validate_artifact(artifact(), 12, "sample", "a" * 40) == digest
+    for change in (
+        {"deployment_id": "other"},
+        {"github_repository_id": 11},
+        {"head_sha": "b" * 40},
+        {"image_digest": "latest"},
+    ):
+        with pytest.raises(ProviderFailure):
+            validate_artifact(artifact(**change), 12, "sample", "a" * 40)
+    image = "ghcr.io/user/demo"
+    assert render_image_matches(
+        {"image": {"ref": f"{image}@{digest}", "sha": digest}}, image, digest
+    )
+    assert not render_image_matches({"image": {"ref": f"{image}@{digest}"}}, image, digest)
+
+
+def test_fake_release_pipeline_and_reconciliation(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "release_provider", "fake")
+    monkeypatch.setattr(settings, "github_webhook_secret", "test-webhook-secret")
+    with TestClient(app) as client:
+        environments_url = f"{API}/projects/demo/environments"
+        assert client.get(environments_url).status_code == 401
+        assert client.post(f"{API}/auth/local", follow_redirects=False).status_code == 403
+        assert (
+            client.post(
+                f"{API}/auth/local", headers={"Origin": ORIGIN}, follow_redirects=False
+            ).status_code
+            == 303
+        )
+        csrf = client.get(f"{API}/auth/session").json()["csrf"]
+
+        def post(path, payload=None, key=None):
+            headers = {"Origin": ORIGIN, "X-CSRF-Token": csrf}
+            if key:
+                headers["Idempotency-Key"] = key
+            return client.post(API + path, json=payload, headers=headers)
+
+        def operation(id):
+            return client.get(f"{API}/deployments/{id}").json()
+
+        def env(name):
+            return next(
+                target
+                for target in client.get(environments_url).json()["items"]
+                if target["name"] == name
+            )
+
+        def make_review(variant):
+            result = post(f"/projects/demo/demo-review?variant={variant}")
+            assert result.status_code == 202, result.text
+            id = result.json()["review_id"]
+            review = client.get(f"{API}/reviews/{id}").json()
+            assert review["managed"]
+            assert post(f"/reviews/{id}/decision", {"decision": "approve"}).status_code == 200
+            return id, {field: review["pull_request"][field] for field in ("base_sha", "head_sha")}
+
+        async def drain(adapter=None, *, once=False, restart=False):
+            async with httpx.AsyncClient() as transport:
+                worker = ReleaseWorker(
+                    settings,
+                    adapter or Providers(settings, transport),
+                    worker_id="test-worker-2" if restart else "test-worker",
+                )
+                for _ in range(20):
+                    if not await worker.run_once() or once:
+                        break
+
+        async def expire():
+            async with SessionFactory() as db, db.begin():
+                target = await db.get(Environment, ("demo", "preview"))
+                target.expires_at = utcnow() - timedelta(seconds=1)
+
+        async def simulate_dead_worker(deployment_id):
+            from PR_Agent.release_models import Project
+
+            past = utcnow() - timedelta(seconds=1)
+            async with SessionFactory() as db, db.begin():
+                project = await db.get(Project, "demo")
+                project.worker_until = past
+                job = await db.scalar(
+                    select(ReleaseJob).where(ReleaseJob.reference == deployment_id)
+                )
+                job.state, job.lease_owner, job.lease_until = "running", "dead", past
+
+        baseline, assertions = make_review("baseline")
+        update, update_assertions = make_review("update")
+        preview_url = f"/reviews/{baseline}/preview"
+        assert (
+            client.post(
+                API + preview_url,
+                json=assertions,
+                headers={"Idempotency-Key": "no-csrf", "Origin": ORIGIN},
+            ).status_code
+            == 403
+        )
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = [
+                task.result()
+                for task in [
+                    pool.submit(post, preview_url, assertions, "same-click"),
+                    pool.submit(post, preview_url, assertions, "same-click"),
+                ]
+            ]
+        assert [response.status_code for response in responses] == [202, 202]
+        first = responses[0].json()["deployment_id"]
+        assert responses[1].json()["deployment_id"] == first
+        assert (
+            post(preview_url, update_assertions, "same-click").json()["detail"]["code"]
+            == "idempotency_conflict"
+        )
+        assert (
+            post(f"/reviews/{update}/preview", update_assertions, "busy").json()["detail"]["code"]
+            == "preview_busy"
+        )
+
+        # Bad signatures fail before parsing. Valid redeliveries enqueue one job.
+        body = json.dumps(
+            {"action": "synchronize", "number": 123, "repository": {"id": 1}}
+        ).encode()
+        signature = "sha256=" + hmac.new(b"test-webhook-secret", body, hashlib.sha256).hexdigest()
+        delivery_headers = {"x-github-delivery": "test-delivery", "x-github-event": "pull_request"}
+        assert (
+            client.post(
+                f"{API}/webhooks/github", content=body, headers=delivery_headers
+            ).status_code
+            == 401
+        )
+        monkeypatch.setattr(settings, "release_provider", "render")
+        monkeypatch.setattr(settings, "release_repository_id", 1)
+        delivery_headers["x-hub-signature-256"] = signature
+        assert (
+            client.post(f"{API}/webhooks/github", content=body, headers=delivery_headers).json()[
+                "duplicate"
+            ]
+            is False
+        )
+        assert (
+            client.post(f"{API}/webhooks/github", content=body, headers=delivery_headers).json()[
+                "duplicate"
+            ]
+            is True
+        )
+        delivery_headers["x-github-delivery"] = "late-delivery"
+        stale_body = json.dumps(
+            {
+                "action": "synchronize",
+                "number": 123,
+                "repository": {"id": 1},
+                "pull_request": {"head": {"sha": "c" * 40}},
+            }
+        ).encode()
+        delivery_headers["x-hub-signature-256"] = (
+            "sha256="
+            + hmac.new(
+                b"test-webhook-secret",
+                stale_body,
+                hashlib.sha256,
+            ).hexdigest()
+        )
+        assert (
+            client.post(
+                f"{API}/webhooks/github", content=stale_body, headers=delivery_headers
+            ).status_code
+            == 202
+        )
+        monkeypatch.setattr(settings, "release_provider", "fake")
+
+        class SimulatedProvider(Providers):
+            submissions = 0
+            missing_version = True
+            wrong_digest = True
+
+            async def revision(self, _project, number):
+                assert number == 123
+                return SimpleNamespace(
+                    base="a" * 40,
+                    head="b" * 40,
+                    open=True,
+                    eligible=False,
+                    payload={
+                        "number": number,
+                        "base": {"sha": "a" * 40},
+                        "head": {"sha": "b" * 40},
+                    },
+                )
+
+            async def diff(self, _project, _number):
+                return ""
+
+            async def submit_render(self, project, target, deploy):
+                self.submissions += 1
+                raise httpx.ReadTimeout("response dropped")
+
+            async def observe(self, project, target, deploy):
+                if self.wrong_digest:
+                    return Observation("live", "sha256:" + "f" * 64)
+                return await super().observe(project, target, deploy)
+
+            async def probe(self, target, expected):
+                return not self.missing_version
+
+        adapter = SimulatedProvider(settings, None)
+        client.portal.call(drain, adapter)
+
+        async def snapshots():
+            async with SessionFactory() as db:
+                return (
+                    await db.scalars(select(ReviewSnapshot).where(ReviewSnapshot.number == 123))
+                ).all()
+
+        refreshed = client.portal.call(snapshots)
+        assert [(row.head_sha, row.current) for row in refreshed] == [("b" * 40, True)]
+        assert operation(first)["status"] == "reconciling"
+        assert operation(first)["error"]["code"] == "render_digest_mismatch"
+        assert adapter.submissions == 1
+        adapter.wrong_digest = False
+        client.portal.call(drain, adapter)
+        assert operation(first)["status"] != "ready"
+        assert adapter.submissions == 1
+        adapter.missing_version = False
+        client.portal.call(drain, adapter)
+        assert operation(first)["status"] == "ready"
+        digest = operation(first)["digest"]
+        approval_url = f"/deployments/{first}/approval"
+        assert post(approval_url, {**assertions, "digest": "sha256:" + "0" * 64}).status_code == 409
+        approved = post(approval_url, {**assertions, "digest": digest})
+        assert approved.status_code == 201, approved.text
+        promotion = post(f"/approvals/{approved.json()['id']}/promote", key="baseline-promote")
+        assert promotion.status_code == 202, promotion.text
+        live = promotion.json()["deployment_id"]
+        client.portal.call(drain)
+        assert env("staging")["live"]["id"] == live
+        assert operation(live)["digest"] == digest
+
+        client.portal.call(expire)
+        client.portal.call(drain)
+        assert operation(first)["status"] == "expired"
+        assert env("preview")["live"]["action"] == "cleanup"
+        assert env("preview")["owner_review_id"] is None
+        assert post(f"/approvals/{approved.json()['id']}/promote", key="expired").status_code == 409
+
+        def queue_promotion(id, revisions, key, run=True):
+            queued = post(f"/reviews/{id}/preview", revisions, key + "-preview")
+            assert queued.status_code == 202, queued.text
+            preview = queued.json()["deployment_id"]
+            client.portal.call(drain, None)
+            approval = post(
+                f"/deployments/{preview}/approval",
+                {**revisions, "digest": operation(preview)["digest"]},
+            )
+            assert approval.status_code == 201, approval.text
+            response = post(f"/approvals/{approval.json()['id']}/promote", key=key)
+            assert response.status_code == 202, response.text
+            if run:
+                client.portal.call(drain)
+            return response.json()["deployment_id"]
+
+        candidate = queue_promotion(update, update_assertions, "update")
+        assert operation(candidate)["status"] == "succeeded"
+        assert env("staging")["previous_live_id"] == live
+        client.portal.call(expire)
+        client.portal.call(drain)
+        bad, bad_assertions = make_review("staging-failure")
+        failed = queue_promotion(bad, bad_assertions, "failure")
+        assert operation(failed)["status"] == "failed"
+        assert operation(failed)["fallback_verified"]
+        assert env("staging")["live"]["id"] == candidate
+
+        stale = post(
+            "/projects/demo/staging/restore",
+            {"live_deployment_id": live},
+            "stale-restore",
+        )
+        assert stale.json()["detail"]["code"] == "staging_version_changed"
+        restore = post(
+            "/projects/demo/staging/restore", {"live_deployment_id": candidate}, "restore"
+        )
+        assert restore.status_code == 202, restore.text
+        restored_id = restore.json()["deployment_id"]
+        client.portal.call(simulate_dead_worker, restored_id)
+
+        async def restart_worker():
+            await drain(restart=True)
+
+        client.portal.call(restart_worker)
+        assert env("staging")["live"]["id"] == restored_id
+        assert operation(restored_id)["digest"] == digest
+
+        approval = client.get(f"{API}/reviews/{bad}/release").json()["approval"]
+        response = post(f"/approvals/{approval['id']}/promote", key="inflight-stale")
+        assert response.status_code == 202
+        stale_id = response.json()["deployment_id"]
+
+        async def change_revision():
+            async with SessionFactory() as db, db.begin():
+                snapshot = await db.get(ReviewSnapshot, bad)
+                snapshot.current = False
+
+        client.portal.call(change_revision)
+        client.portal.call(restart_worker)
+        assert operation(stale_id)["status"] == "superseded"
+        assert operation(stale_id)["provider_status"] is None

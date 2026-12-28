@@ -1,0 +1,84 @@
+name: Build demo release
+run-name: PR2 release ${{ inputs.deployment_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      deployment_id:
+        required: true
+        type: string
+      head_sha:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Validate trusted ref and build inputs
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_ID: ${{ inputs.deployment_id }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+        run: |
+          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+          [[ "$RELEASE_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.head_sha }}
+          persist-credentials: false
+      - name: Build the exact revision
+        env:
+          HEAD_SHA: ${{ inputs.head_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          docker build --platform linux/amd64 --build-arg "APP_REVISION=$HEAD_SHA" -t pr2-candidate:release .
+          docker save pr2-candidate:release -o "${RUNNER_TEMP}/candidate.tar"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate
+          path: ${{ runner.temp }}/candidate.tar
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: candidate
+          path: ${{ runner.temp }}
+      - name: Publish to the repository package and record the digest
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ inputs.deployment_id }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tagged="$image:release-$RELEASE_ID"
+          docker load -i "${RUNNER_TEMP}/candidate.tar"
+          docker tag pr2-candidate:release "$tagged"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$tagged" | tee "${RUNNER_TEMP}/publish.log"
+          digest="$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size:.*$/\1/p' "${RUNNER_TEMP}/publish.log")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          jq -n --arg id "$RELEASE_ID" --argjson repo "$GITHUB_REPOSITORY_ID" \
+            --arg sha "$HEAD_SHA" --arg digest "$digest" \
+            '{deployment_id:$id,github_repository_id:$repo,head_sha:$sha,image_digest:$digest}' \
+            > "${RUNNER_TEMP}/release.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release
+          path: ${{ runner.temp }}/release.json
+          if-no-files-found: error
+          retention-days: 14

@@ -2,7 +2,9 @@ import os
 from pathlib import Path
 
 os.environ["PR_AGENT_ENVIRONMENT"] = "test"
-os.environ["PR_AGENT_DATABASE_URL"] = "sqlite+aiosqlite:///./PR_Agent-test.db"
+os.environ["PR_AGENT_DATABASE_URL"] = os.environ.get(
+    "PR_AGENT_TEST_DATABASE_URL", "sqlite+aiosqlite:///./PR_Agent-test.db"
+)
 os.environ["PR_AGENT_LLM_PROVIDER"] = "deterministic"
 os.environ["PR_AGENT_QUEUE_BACKEND"] = "memory"
 

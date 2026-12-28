@@ -1,11 +1,15 @@
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from PR_Agent.database import Base
+
+if TYPE_CHECKING:
+    from PR_Agent.release_models import ReviewSnapshot
 
 
 def utcnow() -> datetime:
@@ -93,6 +97,11 @@ class ReviewSession(Base):
     approval: Mapped["HumanDecision | None"] = relationship(
         back_populates="session", cascade="all, delete-orphan", uselist=False
     )
+    release_snapshot: Mapped["ReviewSnapshot | None"] = relationship(lazy="raise", uselist=False)
+
+    @property
+    def managed(self) -> bool:
+        return self.release_snapshot is not None
 
 
 class AgentTask(Base):

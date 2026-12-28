@@ -64,6 +64,8 @@ class PullRequestRead(BaseModel):
     description: str
     base_ref: str
     head_ref: str
+    base_sha: str
+    head_sha: str
     html_url: str
 
 
@@ -95,6 +97,7 @@ class ReviewRead(BaseModel):
     pull_request: PullRequestRead
     tasks: list[TaskRead] = Field(default_factory=list)
     approval: HumanDecisionRead | None = None
+    managed: bool = False
 
 
 class ReviewList(BaseModel):

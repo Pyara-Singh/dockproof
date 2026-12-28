@@ -1,0 +1,70 @@
+# Replace both bootstrap image URLs with the same published placeholder digest.
+services:
+  - type: web
+    name: pr2-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/v1/health
+    dockerCommand: uvicorn PR_Agent.api:app --host 0.0.0.0 --port $PORT
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PR_AGENT_APP_MODE
+        value: hosted
+      - key: PR_AGENT_ENVIRONMENT
+        value: production
+      - key: PR_AGENT_RELEASE_PROVIDER
+        value: render
+      - key: PR_AGENT_SANDBOX_BACKEND
+        value: disabled
+      - key: PR_AGENT_DATABASE_URL
+        sync: false
+      - key: PR_AGENT_WEB_URL
+        sync: false
+      - key: PR_AGENT_GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: PR_AGENT_GITHUB_OAUTH_CLIENT_ID
+        sync: false
+      - key: PR_AGENT_GITHUB_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: PR_AGENT_GITHUB_ALLOWED_USER_IDS
+        sync: false
+      - key: PR_AGENT_GITHUB_REVIEWER_IDS
+        sync: false
+      - key: PR_AGENT_RELEASE_REPOSITORY_ID
+        sync: false
+      - key: PR_AGENT_RELEASE_REPOSITORY
+        sync: false
+      - key: PR_AGENT_RELEASE_IMAGE
+        sync: false
+      - key: PR_AGENT_PREVIEW_SERVICE_ID
+        sync: false
+      - key: PR_AGENT_PREVIEW_URL
+        sync: false
+      - key: PR_AGENT_STAGING_SERVICE_ID
+        sync: false
+      - key: PR_AGENT_STAGING_URL
+        sync: false
+      - key: PR_AGENT_PLACEHOLDER_SHA
+        sync: false
+      - key: PR_AGENT_PLACEHOLDER_DIGEST
+        sync: false
+  - type: web
+    name: pr2-preview
+    runtime: image
+    plan: free
+    healthCheckPath: /healthz
+    image:
+      url: ghcr.io/example/pr2-demo@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    envVars:
+      - key: APP_ENV
+        value: preview
+  - type: web
+    name: pr2-staging
+    runtime: image
+    plan: free
+    healthCheckPath: /healthz
+    image:
+      url: ghcr.io/example/pr2-demo@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    envVars:
+      - key: APP_ENV
+        value: staging

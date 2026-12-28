@@ -9,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from PR_Agent.database import SessionFactory, get_session
 from PR_Agent.demo import DEMO_DATA
 from PR_Agent.events import KafkaReviewQueue
-from PR_Agent.models import ReviewStatus
+from PR_Agent.models import ReviewStatus, utcnow
+from PR_Agent.release_models import Delivery, ReviewSnapshot
+from PR_Agent.releases import lock_project, queue
 from PR_Agent.repository import (
     create_review,
     get_review,
@@ -17,6 +19,7 @@ from PR_Agent.repository import (
     save_human_decision,
     upsert_pull_request,
 )
+from PR_Agent.routes.auth import hosted_access, member, reviewer
 from PR_Agent.schemas import (
     DemoReviewCreate,
     HumanDecisionCreate,
@@ -24,7 +27,7 @@ from PR_Agent.schemas import (
     ReviewRead,
 )
 
-router = APIRouter(prefix="/reviews", tags=["reviews"])
+router = APIRouter(prefix="/reviews", tags=["reviews"], dependencies=[Depends(hosted_access)])
 
 
 async def dispatch_review(
@@ -84,6 +87,20 @@ async def rerun_review(
     review = await get_review(session, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="Review not found")
+    snapshot = await session.get(ReviewSnapshot, review_id)
+    if snapshot:
+        await member(request, session)
+        if request.app.state.settings.release_provider != "render":
+            raise HTTPException(409, detail="Local release fixtures use fixed review evidence")
+        await lock_project(session, snapshot.project_id)
+        # Coalesce explicit refreshes for this PR during the same ten-second window.
+        delivery_id = f"refresh:{snapshot.number}:{int(utcnow().timestamp()) // 10}"
+        if not await session.get(Delivery, delivery_id):
+            session.add(Delivery(id=delivery_id, project_id=snapshot.project_id,
+                                 number=snapshot.number, event="manual_refresh"))
+            queue(session, snapshot.project_id, "review", delivery_id)
+        await session.commit()
+        return ReviewRead.model_validate(review)
     if review.status == ReviewStatus.running:
         raise HTTPException(status_code=409, detail="Review is already running")
     review.status = ReviewStatus.queued
@@ -98,18 +115,26 @@ async def rerun_review(
 async def decide_review(
     review_id: str,
     payload: HumanDecisionCreate,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> ReviewRead:
+    snapshot = await session.get(ReviewSnapshot, review_id)
+    if snapshot:
+        await lock_project(session, snapshot.project_id)
     review = await get_review(session, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="Review not found")
     if review.status != ReviewStatus.awaiting_approval:
         raise HTTPException(status_code=409, detail="Review is not awaiting human approval")
+    identity = payload.reviewer
+    if request.app.state.settings.app_mode == "hosted" or snapshot:
+        actor = await reviewer(await member(request, session))
+        identity = f"{actor.login} ({actor.id})"
     await save_human_decision(
         session,
         review,
         decision=payload.decision,
-        reviewer=payload.reviewer,
+        reviewer=identity,
         note=payload.note,
     )
     loaded = await get_review(session, review.id)

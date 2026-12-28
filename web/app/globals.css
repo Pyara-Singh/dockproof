@@ -285,3 +285,81 @@ svg { width: 1.05rem; height: 1.05rem; stroke-width: 1.8; }
 
 /* Keep the small approval controls readable after their component styles. */
 .approval-actions button, .secondary-button, .collecting { font-size: 12px; }
+.release-page {
+  max-width: 74rem;
+  margin: 2rem auto;
+  padding: 0 1.25rem;
+}
+
+.release-panel {
+  margin: 1rem;
+  padding: 1.25rem;
+  border: 1px solid #d2d5cd;
+  border-radius: 0.75rem;
+  background: #fbfaf5;
+  color: #181d17;
+}
+
+.release-panel h1,
+.release-panel h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.release-panel dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.4rem 1rem;
+  margin: 0.75rem 0;
+}
+
+.release-panel dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.release-panel code {
+  overflow-wrap: anywhere;
+}
+
+.release-panel a,
+.release-page > a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.release-operation {
+  margin: 0.75rem 0;
+  padding: 1rem;
+  border: 1px solid #d2d5cd;
+  border-radius: 0.5rem;
+  min-width: 0;
+}
+
+.release-buttons,
+.release-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.release-targets {
+  align-items: stretch;
+}
+
+.release-targets > article {
+  flex: 1 1 18rem;
+}
+
+.release-history {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.release-panel [role="alert"] {
+  color: #9b2922;
+}

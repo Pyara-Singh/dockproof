@@ -37,7 +37,7 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 
 
 async def create_schema() -> None:
-    from PR_Agent import models  # noqa: F401
+    from PR_Agent import models, release_models  # noqa: F401
 
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)

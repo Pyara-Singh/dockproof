@@ -8,6 +8,8 @@ from PR_Agent.github import (
     pull_request_from_webhook,
     verify_github_signature,
 )
+from PR_Agent.release_models import Delivery
+from PR_Agent.releases import PROJECT_ID, lock_project, queue
 from PR_Agent.repository import create_or_get_webhook_review, upsert_pull_request
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -17,6 +19,8 @@ router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 async def github_webhook(request: Request, background_tasks: BackgroundTasks) -> dict:
     body = await request.body()
     settings = request.app.state.settings
+    if not settings.github_webhook_secret:
+        raise HTTPException(status_code=503, detail="GitHub webhook secret is not configured")
     try:
         verify_github_signature(
             body,
@@ -32,7 +36,28 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks) ->
     if event != "pull_request":
         return {"accepted": False, "reason": "event ignored"}
     payload = await request.json()
-    if payload.get("action") not in {"opened", "reopened", "synchronize", "ready_for_review"}:
+    actions = {"opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft"}
+    if settings.release_provider != "off":
+        if payload.get("action") not in actions | {"closed", "edited"}:
+            return {"accepted": False, "reason": "action ignored"}
+        if settings.release_provider == "fake" or (
+            payload.get("repository", {}).get("id") != settings.release_repository_id
+        ):
+            return {"accepted": False, "reason": "repository ignored"}
+        delivery_id = request.headers.get("x-github-delivery", "")
+        number = payload.get("number")
+        if not 0 < len(delivery_id) <= 100 or type(number) is not int or number < 1:
+            raise HTTPException(400, detail="Invalid GitHub delivery metadata")
+        async with SessionFactory() as session:
+            await lock_project(session, PROJECT_ID)
+            if await session.get(Delivery, delivery_id):
+                return {"accepted": True, "duplicate": True}
+            session.add(Delivery(id=delivery_id, project_id=PROJECT_ID,
+                                 number=number, event=payload["action"]))
+            queue(session, PROJECT_ID, "review", delivery_id)
+            await session.commit()
+        return {"accepted": True, "delivery_id": delivery_id, "duplicate": False}
+    if payload.get("action") not in actions - {"converted_to_draft"}:
         return {"accepted": False, "reason": "action ignored"}
 
     github = GitHubClient(settings)

@@ -67,6 +67,7 @@ def review_load_options() -> tuple:
         selectinload(ReviewSession.pull_request),
         selectinload(ReviewSession.tasks),
         selectinload(ReviewSession.approval),
+        selectinload(ReviewSession.release_snapshot),
     )
 
 

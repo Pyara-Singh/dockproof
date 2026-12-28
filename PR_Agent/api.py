@@ -10,7 +10,8 @@ from PR_Agent.config import get_settings
 from PR_Agent.database import create_schema, dispose_engine
 from PR_Agent.llm import build_llm_provider
 from PR_Agent.orchestrator import ReviewOrchestrator
-from PR_Agent.routes import coding, health, reviews, system, webhooks
+from PR_Agent.releases import register_project
+from PR_Agent.routes import auth, coding, deployments, health, reviews, system, webhooks
 
 
 @asynccontextmanager
@@ -18,10 +19,23 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     settings.artifact_dir.mkdir(parents=True, exist_ok=True)
     settings.workspace_dir.mkdir(parents=True, exist_ok=True)
-    await create_schema()
+    if settings.app_mode == "hosted":
+        if not (settings.web_url.startswith("https://") and settings.github_webhook_secret
+                and settings.release_provider == "render" and settings.database_url.startswith("postgresql+")
+                and settings.github_oauth_client_id and settings.github_oauth_client_secret
+                and settings.allowed_user_ids and settings.reviewer_ids <= settings.allowed_user_ids):
+            raise RuntimeError("Hosted mode requires HTTPS, PostgreSQL, signed webhooks and GitHub OAuth")
+    else:
+        await create_schema()
+    await register_project(settings)
     app.state.settings = settings
-    app.state.orchestrator = ReviewOrchestrator(settings)
-    app.state.coding_agent = CodingAgentService(settings, build_llm_provider(settings))
+    runtime = settings
+    if settings.app_mode == "hosted":
+        runtime = settings.model_copy(update={"sandbox_backend": "disabled", "github_token": "",
+                                              "github_comments_enabled": False})
+    app.state.orchestrator = ReviewOrchestrator(runtime)
+    if settings.app_mode == "local":
+        app.state.coding_agent = CodingAgentService(settings, build_llm_provider(settings))
     yield
     await dispose_engine()
 
@@ -51,7 +65,10 @@ def create_app() -> FastAPI:
     app.include_router(health.router, prefix=settings.api_prefix)
     app.include_router(reviews.router, prefix=settings.api_prefix)
     app.include_router(webhooks.router, prefix=settings.api_prefix)
-    app.include_router(coding.router, prefix=settings.api_prefix)
+    app.include_router(auth.router, prefix=settings.api_prefix)
+    app.include_router(deployments.router, prefix=settings.api_prefix)
+    if settings.app_mode == "local":
+        app.include_router(coding.router, prefix=settings.api_prefix)
     app.include_router(system.router, prefix=settings.api_prefix)
     return app
 

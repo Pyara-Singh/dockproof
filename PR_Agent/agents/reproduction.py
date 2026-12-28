@@ -71,6 +71,18 @@ class ReproductionAgent(BaseAgent):
 
     async def _run_repository_probe(self, context: ReviewContext) -> AgentResult:
         """Run base-owned repository tests, with a safe C++ fallback for the demo repo."""
+        plan = None
+        if context.metadata.get("managed"):
+            if not (
+                context.metadata.get("execute") and self.settings.release_test_command
+                and self.settings.sandbox_backend == "docker"
+                and re.search(r"@sha256:[0-9a-f]{64}$", self.settings.sandbox_image)
+            ):
+                return AgentResult(
+                    role=self.role, title=self.title, status=TaskStatus.skipped,
+                    summary="Managed execution requires an eligible PR and a pinned Docker test profile.",
+                )
+            plan = TestPlan(commands=[self.settings.release_test_command], image=self.settings.sandbox_image)
         changed_cpp = [
             line.removeprefix("+++ b/")
             for line in context.diff.splitlines()
@@ -90,7 +102,7 @@ class ReproductionAgent(BaseAgent):
         root = Path(tempfile.mkdtemp(prefix="review-", dir=self.settings.workspace_dir))
         try:
             base, plan = await self._run_commit(
-                context, context.base_sha, root / "base", fallback_source=fallback_source
+                context, context.base_sha, root / "base", plan=plan, fallback_source=fallback_source
             )
             head, _ = await self._run_commit(
                 context,

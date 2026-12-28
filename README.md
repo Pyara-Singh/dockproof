@@ -1,5 +1,8 @@
 # PR_Agent
 
+PR2 adds pull request previews, digest-specific staging approvals, and rollback.
+See the [release platform runbook](docs/releases.md) for the offline demo and hosted setup.
+
 PR_Agent is a zero-trust pull-request reviewer and guarded local Coding Agent.
 
 It helps a developer move from a requested change to reviewed evidence:
@@ -61,7 +64,7 @@ FastAPI API + Server-Sent Events
 ## Tech stack
 
 - Backend: Python 3.12, FastAPI, SQLAlchemy, Alembic, LangGraph
-- Frontend: Next.js, React, TypeScript
+- Frontend: Next.js, React, JavaScript
 - Review execution: restricted Docker sandbox (optional for local review-only use)
 - Storage: SQLite for local development; PostgreSQL and S3-compatible storage supported
 - Queue: in-memory locally; Kafka/Redpanda supported for workers
