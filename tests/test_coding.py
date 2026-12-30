@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from PR_Agent.coding import CodingAgentService
-from PR_Agent.config import Settings
+from dockproof.coding import CodingAgentService
+from dockproof.config import Settings
 
 
 class DraftProvider:
@@ -71,7 +71,7 @@ async def test_coding_commits_only_the_explicitly_approved_draft(tmp_path: Path)
     await service.decide(job.id, ["app.py"], "Improve greeting", False)
 
     assert job.status == "committed"
-    assert job.branch.startswith("pr-agent/coding-")
+    assert job.branch.startswith("dockproof/coding-")
     assert "hello" in source.read_text(encoding="utf-8")
     assert "Improve greeting" in await asyncio.to_thread(
         subprocess.check_output,

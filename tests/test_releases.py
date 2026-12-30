@@ -12,19 +12,19 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from PR_Agent.api import app
-from PR_Agent.config import get_settings
-from PR_Agent.database import SessionFactory
-from PR_Agent.models import utcnow
-from PR_Agent.release_models import Environment, ReleaseJob, ReviewSnapshot
-from PR_Agent.release_providers import (
+from dockproof.api import app
+from dockproof.config import get_settings
+from dockproof.database import SessionFactory
+from dockproof.models import utcnow
+from dockproof.release_models import Environment, ReleaseJob, ReviewSnapshot
+from dockproof.release_providers import (
     Observation,
     ProviderFailure,
     Providers,
     render_image_matches,
     validate_artifact,
 )
-from PR_Agent.release_worker import ReleaseWorker
+from dockproof.release_worker import ReleaseWorker
 
 API = "/api/v1"
 ORIGIN = "http://localhost:3000"
@@ -119,7 +119,7 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
                 target.expires_at = utcnow() - timedelta(seconds=1)
 
         async def simulate_dead_worker(deployment_id):
-            from PR_Agent.release_models import Project
+            from dockproof.release_models import Project
 
             past = utcnow() - timedelta(seconds=1)
             async with SessionFactory() as db, db.begin():

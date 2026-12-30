@@ -1,4 +1,4 @@
-from PR_Agent.github import format_review_comment
+from dockproof.github import format_review_comment
 
 
 def test_evidence_comment_is_bounded_and_advisory() -> None:

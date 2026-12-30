@@ -1,55 +1,55 @@
 # Preview and staging start from the verified PR2-demo bootstrap image.
 services:
   - type: web
-    name: pr2-api
+    name: dockproof-api
     runtime: docker
     plan: free
     healthCheckPath: /api/v1/health
-    dockerCommand: uvicorn PR_Agent.api:app --host 0.0.0.0 --port $PORT
+    dockerCommand: uvicorn dockproof.api:app --host 0.0.0.0 --port $PORT
     autoDeployTrigger: "off"
     envVars:
-      - key: PR_AGENT_APP_MODE
+      - key: DOCKPROOF_APP_MODE
         value: hosted
-      - key: PR_AGENT_ENVIRONMENT
+      - key: DOCKPROOF_ENVIRONMENT
         value: production
-      - key: PR_AGENT_RELEASE_PROVIDER
+      - key: DOCKPROOF_RELEASE_PROVIDER
         value: render
-      - key: PR_AGENT_SANDBOX_BACKEND
+      - key: DOCKPROOF_SANDBOX_BACKEND
         value: disabled
-      - key: PR_AGENT_DATABASE_URL
+      - key: DOCKPROOF_DATABASE_URL
         sync: false
-      - key: PR_AGENT_WEB_URL
+      - key: DOCKPROOF_WEB_URL
         sync: false
-      - key: PR_AGENT_GITHUB_WEBHOOK_SECRET
+      - key: DOCKPROOF_GITHUB_WEBHOOK_SECRET
         sync: false
-      - key: PR_AGENT_GITHUB_OAUTH_CLIENT_ID
+      - key: DOCKPROOF_GITHUB_OAUTH_CLIENT_ID
         sync: false
-      - key: PR_AGENT_GITHUB_OAUTH_CLIENT_SECRET
+      - key: DOCKPROOF_GITHUB_OAUTH_CLIENT_SECRET
         sync: false
-      - key: PR_AGENT_GITHUB_ALLOWED_USER_IDS
+      - key: DOCKPROOF_GITHUB_ALLOWED_USER_IDS
         sync: false
-      - key: PR_AGENT_GITHUB_REVIEWER_IDS
+      - key: DOCKPROOF_GITHUB_REVIEWER_IDS
         sync: false
-      - key: PR_AGENT_RELEASE_REPOSITORY_ID
+      - key: DOCKPROOF_RELEASE_REPOSITORY_ID
         value: "1515457224"
-      - key: PR_AGENT_RELEASE_REPOSITORY
+      - key: DOCKPROOF_RELEASE_REPOSITORY
         value: "Pyara-Singh/PR2-demo"
-      - key: PR_AGENT_RELEASE_IMAGE
+      - key: DOCKPROOF_RELEASE_IMAGE
         value: "ghcr.io/pyara-singh/pr2-demo"
-      - key: PR_AGENT_PREVIEW_SERVICE_ID
+      - key: DOCKPROOF_PREVIEW_SERVICE_ID
         sync: false
-      - key: PR_AGENT_PREVIEW_URL
+      - key: DOCKPROOF_PREVIEW_URL
         sync: false
-      - key: PR_AGENT_STAGING_SERVICE_ID
+      - key: DOCKPROOF_STAGING_SERVICE_ID
         sync: false
-      - key: PR_AGENT_STAGING_URL
+      - key: DOCKPROOF_STAGING_URL
         sync: false
-      - key: PR_AGENT_PLACEHOLDER_SHA
+      - key: DOCKPROOF_PLACEHOLDER_SHA
         value: "f522188f8fe3609f9d22e5f079c8a87478e8f837"
-      - key: PR_AGENT_PLACEHOLDER_DIGEST
+      - key: DOCKPROOF_PLACEHOLDER_DIGEST
         value: "sha256:b83533807e18f2d1815bae33daef9a01968b58d989bd9b25e7c5d47732920274"
   - type: web
-    name: pr2-preview
+    name: dockproof-preview
     runtime: image
     plan: free
     healthCheckPath: /healthz
@@ -59,7 +59,7 @@ services:
       - key: APP_ENV
         value: preview
   - type: web
-    name: pr2-staging
+    name: dockproof-staging
     runtime: image
     plan: free
     healthCheckPath: /healthz

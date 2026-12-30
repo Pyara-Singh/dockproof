@@ -15,7 +15,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -e ".[dev]"
-      - run: ruff check PR_Agent tests
+      - run: ruff check dockproof tests
       - run: pytest
 
   postgres:
@@ -24,19 +24,19 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_USER: pragent
-          POSTGRES_PASSWORD: pragent-ci
-          POSTGRES_DB: pragent
+          POSTGRES_USER: dockproof
+          POSTGRES_PASSWORD: dockproof-ci
+          POSTGRES_DB: dockproof
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U pragent"
+          --health-cmd "pg_isready -U dockproof"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      PR_AGENT_DATABASE_URL: postgresql+asyncpg://pragent:pragent-ci@localhost:5432/pragent
-      PR_AGENT_TEST_DATABASE_URL: postgresql+asyncpg://pragent:pragent-ci@localhost:5432/pragent
+      DOCKPROOF_DATABASE_URL: postgresql+asyncpg://dockproof:dockproof-ci@localhost:5432/dockproof
+      DOCKPROOF_TEST_DATABASE_URL: postgresql+asyncpg://dockproof:dockproof-ci@localhost:5432/dockproof
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -4,13 +4,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app
-RUN addgroup --system pr-agent && adduser --system --ingroup pr-agent pr-agent
+RUN addgroup --system dockproof && adduser --system --ingroup dockproof dockproof
 COPY pyproject.toml README.md ./
-COPY PR_Agent ./PR_Agent
+COPY dockproof ./dockproof
 RUN pip install --no-cache-dir .
-RUN mkdir -p /app/.pr-agent-artifacts /app/.pr-agent-workspaces && chown -R pr-agent:pr-agent /app
+RUN mkdir -p /app/.dockproof-artifacts /app/.dockproof-workspaces && chown -R dockproof:dockproof /app
 
-USER pr-agent
+USER dockproof
 EXPOSE 8000
-CMD ["uvicorn", "PR_Agent.api:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "dockproof.api:app", "--host", "0.0.0.0", "--port", "8000"]
 

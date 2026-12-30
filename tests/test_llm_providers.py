@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from PR_Agent.llm import GeminiProvider
+from dockproof.llm import GeminiProvider
 
 
 @pytest.mark.asyncio

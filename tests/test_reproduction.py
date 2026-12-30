@@ -4,7 +4,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
-from PR_Agent.agents.reproduction import ReproductionAgent
+from dockproof.agents.reproduction import ReproductionAgent
 
 
 def test_archive_extraction_rejects_path_traversal(tmp_path: Path) -> None:
