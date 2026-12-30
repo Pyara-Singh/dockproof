@@ -1,9 +1,9 @@
 import pytest
 
-from PR_Agent.agents.adversarial import AdversarialAgent
-from PR_Agent.agents.base import ReviewContext
-from PR_Agent.llm import DeterministicProvider
-from PR_Agent.models import TaskStatus
+from dockproof.agents.adversarial import AdversarialAgent
+from dockproof.agents.base import ReviewContext
+from dockproof.llm import DeterministicProvider
+from dockproof.models import TaskStatus
 
 
 @pytest.mark.asyncio

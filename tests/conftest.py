@@ -1,23 +1,23 @@
 import os
 from pathlib import Path
 
-os.environ["PR_AGENT_ENVIRONMENT"] = "test"
-os.environ["PR_AGENT_DATABASE_URL"] = os.environ.get(
-    "PR_AGENT_TEST_DATABASE_URL", "sqlite+aiosqlite:///./PR_Agent-test.db"
+os.environ["DOCKPROOF_ENVIRONMENT"] = "test"
+os.environ["DOCKPROOF_DATABASE_URL"] = os.environ.get(
+    "DOCKPROOF_TEST_DATABASE_URL", "sqlite+aiosqlite:///./DockProof-test.db"
 )
-os.environ["PR_AGENT_LLM_PROVIDER"] = "deterministic"
-os.environ["PR_AGENT_QUEUE_BACKEND"] = "memory"
+os.environ["DOCKPROOF_LLM_PROVIDER"] = "deterministic"
+os.environ["DOCKPROOF_QUEUE_BACKEND"] = "memory"
 
 
 def pytest_sessionstart(session):
     del session
-    Path("PR_Agent-test.db").unlink(missing_ok=True)
+    Path("DockProof-test.db").unlink(missing_ok=True)
 
 
 def pytest_sessionfinish(session, exitstatus):
     del session, exitstatus
     try:
-        Path("PR_Agent-test.db").unlink(missing_ok=True)
+        Path("DockProof-test.db").unlink(missing_ok=True)
     except PermissionError:
         # Windows can briefly retain SQLite handles while async cleanup completes.
         pass

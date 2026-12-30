@@ -3,7 +3,7 @@ import hmac
 
 import pytest
 
-from PR_Agent.github import InvalidWebhookSignature, verify_github_signature
+from dockproof.github import InvalidWebhookSignature, verify_github_signature
 
 
 def test_webhook_signature_verification() -> None:

@@ -1,6 +1,6 @@
 variable "namespace" {
   type    = string
-  default = "pr-agent"
+  default = "dockproof"
 }
 
 variable "helm_values_file" {
@@ -8,19 +8,19 @@ variable "helm_values_file" {
   description = "Path to a private Helm values file containing managed service endpoints and secrets."
 }
 
-resource "kubernetes_namespace" "pr_agent" {
+resource "kubernetes_namespace" "dockproof" {
   metadata {
     name = var.namespace
   }
 }
 
-resource "helm_release" "pr_agent" {
-  name       = "pr-agent"
-  namespace  = kubernetes_namespace.pr_agent.metadata[0].name
-  chart      = "../helm/PR_Agent"
+resource "helm_release" "dockproof" {
+  name       = "dockproof"
+  namespace  = kubernetes_namespace.dockproof.metadata[0].name
+  chart      = "../helm/dockproof"
   values     = [file(var.helm_values_file)]
   atomic     = true
   timeout    = 600
-  depends_on = [kubernetes_namespace.pr_agent]
+  depends_on = [kubernetes_namespace.dockproof]
 }
 

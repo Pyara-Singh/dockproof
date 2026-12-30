@@ -19,10 +19,15 @@ dist/
 build/
 *.egg-info/
 explainer.md
-.pr-agent-artifacts/
-.pr-agent-workspaces/
+.dockproof-artifacts/
+.dockproof-workspaces/
 .PR_Agent-artifacts/
 .PR_Agent-workspaces/
+.pr-agent-artifacts/
+.pr-agent-workspaces/
+*.db-journal
+*.db-wal
+*.db-shm
 
 web/.env.local
 web/.env.*.local

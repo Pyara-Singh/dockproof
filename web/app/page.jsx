@@ -174,7 +174,7 @@ export default function Dashboard() {
       <aside className={`sidebar ${mobileNav ? "mobile-open" : ""}`}>
         <div className="brand-row">
           <div className="brand-mark"><ShieldCheck aria-hidden/></div>
-          <div><strong>PR_Agent</strong><span>Evidence console</span></div>
+          <div><strong>DockProof</strong><span>Evidence console</span></div>
           <button className="mobile-close" onClick={() => setMobileNav(false)} aria-label="Close navigation"><X /></button>
         </div>
 

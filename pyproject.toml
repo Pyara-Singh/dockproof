@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "pr-agent"
+name = "dockproof"
 version = "0.1.0"
 description = "Zero-trust, evidence-driven pull request reviewer"
 readme = "README.md"
@@ -36,10 +36,10 @@ dev = [
 ]
 
 [project.scripts]
-pr-agent = "PR_Agent.cli:main"
+dockproof = "dockproof.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["PR_Agent"]
+packages = ["dockproof"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -54,5 +54,5 @@ select = ["E", "F", "I", "UP", "B", "ASYNC"]
 ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
-"PR_Agent/routes/*.py" = ["B008"]
-"PR_Agent/sandbox.py" = ["ASYNC240"]
+"dockproof/routes/*.py" = ["B008"]
+"dockproof/sandbox.py" = ["ASYNC240"]

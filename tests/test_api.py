@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
 
-from PR_Agent.api import app
+from dockproof.api import app
 
 
 def test_health() -> None:

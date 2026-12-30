@@ -5,8 +5,8 @@ export async function generateMetadata() {
     const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host") ?? "localhost:3000";
     const protocol = requestHeaders.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
     const origin = `${protocol}://${host}`;
-    const title = "PR_Agent — Evidence before merge";
-    const description = "A zero-trust pull request reviewer that proves changes before humans approve them.";
+    const title = "DockProof";
+    const description = "Review pull requests, preview builds, and verify the exact image running in staging.";
     return {
         metadataBase: new URL(origin),
         title,
@@ -15,13 +15,13 @@ export async function generateMetadata() {
             title,
             description,
             type: "website",
-            images: [{ url: `${origin}/og.png`, width: 1730, height: 909, alt: "PR_Agent evidence chain" }],
+            images: [{ url: `${origin}/brand-card`, width: 1200, height: 630, alt: "DockProof" }],
         },
         twitter: {
             card: "summary_large_image",
             title,
             description,
-            images: [`${origin}/og.png`],
+            images: [`${origin}/brand-card`],
         },
     };
 }

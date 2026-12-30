@@ -1,5 +1,5 @@
 name: Build demo release
-run-name: PR2 release ${{ inputs.deployment_id }}
+run-name: DockProof release ${{ inputs.deployment_id }}
 
 on:
   workflow_dispatch:
@@ -50,8 +50,8 @@ jobs:
           docker build --platform linux/amd64 --provenance=false \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --build-arg "APP_REVISION=$HEAD_SHA" \
-            --build-arg "APP_PLACEHOLDER=$PLACEHOLDER" -t pr2-candidate:release .
-          docker save pr2-candidate:release -o "${RUNNER_TEMP}/candidate.tar"
+            --build-arg "APP_PLACEHOLDER=$PLACEHOLDER" -t dockproof-candidate:release .
+          docker save dockproof-candidate:release -o "${RUNNER_TEMP}/candidate.tar"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: candidate
@@ -80,7 +80,7 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           tagged="$image:release-$RELEASE_ID"
           docker load -i "${RUNNER_TEMP}/candidate.tar"
-          docker tag pr2-candidate:release "$tagged"
+          docker tag dockproof-candidate:release "$tagged"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push --platform linux/amd64 "$tagged" | tee "${RUNNER_TEMP}/publish.log"
           digest="$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size:.*$/\1/p' "${RUNNER_TEMP}/publish.log")"

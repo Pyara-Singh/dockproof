@@ -1,11 +1,10 @@
-# PR_Agent
+# DockProof
 
-PR2 adds pull request previews, digest-specific staging approvals, and rollback.
+DockProof reviews pull requests, builds previews, and promotes verified image digests to
+staging with explicit approval. It records the live release and can restore a previous version.
 See the [release platform runbook](docs/releases.md) for the offline demo and hosted setup.
 
-PR_Agent is a zero-trust pull-request reviewer and guarded local Coding Agent.
-
-It helps a developer move from a requested change to reviewed evidence:
+The Guarded Coding Agent takes a requested change through review:
 
 ```text
 Coding request -> proposed diffs -> human-approved local commit -> GitHub pull request
@@ -40,7 +39,7 @@ merge a repository.
 - Produces file-by-file unified diffs before changing any source file.
 - Restricts edits to tracked, allow-listed source files inside configured folders.
 - Requires a clean working tree and explicit file selection before committing.
-- Creates a separate `pr-agent/coding-...` branch for every approved change.
+- Creates a separate `dockproof/coding-...` branch for every approved change.
 - Pushes only when explicitly enabled in configuration and selected in the UI.
 
 ## Architecture
@@ -82,12 +81,12 @@ FastAPI API + Server-Sent Events
 ### 1. Start the backend
 
 ```powershell
-cd C:\path\to\PR-Agent
+cd C:\path\to\dockproof
 Copy-Item .env.example .env
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
-python -m PR_Agent.cli serve --reload
+python -m dockproof.cli serve --reload
 ```
 
 The API is available at `http://127.0.0.1:8000`.
@@ -95,7 +94,7 @@ The API is available at `http://127.0.0.1:8000`.
 ### 2. Start the dashboard
 
 ```powershell
-cd C:\path\to\PR-Agent\web
+cd C:\path\to\dockproof\web
 Copy-Item .env.example .env.local
 npm install
 npm run dev
@@ -115,10 +114,10 @@ Coding Agent drafts. To use the Coding Agent, configure an LLM in your private `
 ### Gemini
 
 ```env
-PR_AGENT_LLM_PROVIDER=gemini
-PR_AGENT_GEMINI_API_KEY=your_private_key
-PR_AGENT_GEMINI_MODEL=gemini-3.5-flash
-PR_AGENT_GEMINI_URL=https://generativelanguage.googleapis.com/v1beta/models
+DOCKPROOF_LLM_PROVIDER=gemini
+DOCKPROOF_GEMINI_API_KEY=your_private_key
+DOCKPROOF_GEMINI_MODEL=gemini-3.5-flash
+DOCKPROOF_GEMINI_URL=https://generativelanguage.googleapis.com/v1beta/models
 ```
 
 Restart the backend after changing `.env`. Never commit `.env` or share API keys.
@@ -126,7 +125,7 @@ Restart the backend after changing `.env`. Never commit `.env` or share API keys
 ### Other providers
 
 `.env.example` includes settings for Ollama, OpenAI, and Grok. Select the provider with
-`PR_AGENT_LLM_PROVIDER` and set the matching local API key or Ollama server configuration.
+`DOCKPROOF_LLM_PROVIDER` and set the matching local API key or Ollama server configuration.
 
 ## Use the Coding Agent
 
@@ -134,9 +133,9 @@ Restart the backend after changing `.env`. Never commit `.env` or share API keys
 2. Enable the feature in `.env`:
 
    ```env
-   PR_AGENT_CODING_AGENT_ENABLED=true
-   PR_AGENT_CODING_ALLOWED_ROOTS=C:\Users\your-name\Documents\projects
-   PR_AGENT_CODING_AUTO_PUSH=false
+   DOCKPROOF_CODING_AGENT_ENABLED=true
+   DOCKPROOF_CODING_ALLOWED_ROOTS=C:\Users\your-name\Documents\projects
+   DOCKPROOF_CODING_AUTO_PUSH=false
    ```
 
 3. Restart the backend and open **Coding agent** in the dashboard.
@@ -145,7 +144,7 @@ Restart the backend after changing `.env`. Never commit `.env` or share API keys
 6. Select only the files you approve and choose **Commit selected files locally**.
 
 The agent creates a local branch and commit only after your approval. To allow the optional
-**Commit and push** action, set `PR_AGENT_CODING_AUTO_PUSH=true`, restart the backend, and
+**Commit and push** action, set `DOCKPROOF_CODING_AUTO_PUSH=true`, restart the backend, and
 ensure the repository has an authenticated `origin` remote.
 
 ## Review a real GitHub pull request
@@ -159,7 +158,7 @@ ensure the repository has an authenticated `origin` remote.
    ```
 
 4. Select `application/json` and the **Pull requests** event.
-5. Set `PR_AGENT_GITHUB_WEBHOOK_SECRET` to the exact same secret used in GitHub.
+5. Set `DOCKPROOF_GITHUB_WEBHOOK_SECRET` to the exact same secret used in GitHub.
 6. Open or update a pull request, then inspect it in **Review queue**.
 
 For a permanent multi-user installation, deploy the API to a public host rather than using a
@@ -167,7 +166,7 @@ local tunnel, and use a GitHub App instead of a personal token.
 
 ## Configure repository tests
 
-Commit `.pr-agent.toml` to the repository's base branch. PR_Agent uses that trusted version
+Commit `.dockproof.toml` to the repository's base branch. DockProof uses that trusted version
 for both base and pull-request test runs.
 
 ```toml
@@ -178,7 +177,7 @@ commands = ["g++ -std=c++17 -Wall -Wextra hello.cpp -o /run/program", "/run/prog
 image = "gcc:14"
 ```
 
-See [`examples/pr-agent.toml`](examples/pr-agent.toml) for more starting points.
+See [`examples/dockproof.toml`](examples/dockproof.toml) for more starting points.
 
 ## Safety model
 
@@ -195,7 +194,7 @@ See [`examples/pr-agent.toml`](examples/pr-agent.toml) for more starting points.
 Run backend checks:
 
 ```powershell
-python -m ruff check PR_Agent tests
+python -m ruff check dockproof tests
 python -m pytest -q
 ```
 
@@ -209,7 +208,7 @@ npm run build
 ## Project structure
 
 ```text
-PR_Agent/              FastAPI application, agents, sandbox, Coding Agent
+dockproof/              FastAPI application, agents, sandbox, Coding Agent
 web/                   Next.js dashboard
 tests/                 Backend test suite
 migrations/            Alembic database migrations
@@ -219,6 +218,6 @@ infra/                 Docker Compose, Helm, and Terraform deployment assets
 
 ## Status
 
-PR_Agent is a working local-first project and learning prototype. Before using it for
+DockProof is a working local-first project and learning prototype. Before using it for
 organization-wide production review, deploy it to a persistent host, use a GitHub App,
 configure managed secrets, and use a hardened isolated runner for untrusted code.
