@@ -1,4 +1,4 @@
-from datetime import UTC, timedelta
+from datetime import UTC
 from typing import Annotated, Literal
 
 import httpx
@@ -25,7 +25,6 @@ from dockproof.releases import (
     check_snapshot,
     conflict,
     deployment_of,
-    future,
     lock_project,
     project_of,
     promotion_gate,
@@ -33,6 +32,7 @@ from dockproof.releases import (
     release_gate,
     repeat,
     reserve,
+    worker_is_online,
 )
 from dockproof.routes.auth import Actor, is_fake, member, reviewer
 
@@ -55,6 +55,22 @@ class ApprovalAssertions(RevisionAssertions):
 
 class RestoreAssertions(BaseModel):
     live_deployment_id: Annotated[str, StringConstraints(min_length=36, max_length=36)]
+    restore_deployment_id: (
+        Annotated[str, StringConstraints(min_length=36, max_length=36)] | None
+    ) = None
+
+
+async def previous_release(db: AsyncSession, env: Environment) -> Deployment | None:
+    previous = await db.get(Deployment, env.previous_id) if env.previous_id else None
+    if (
+        previous
+        and previous.status == "succeeded"
+        and previous.digest
+        and previous.project_id == env.project_id
+        and previous.environment == env.name
+    ):
+        return previous
+    return None
 
 
 def iso(value):
@@ -147,6 +163,7 @@ async def environments(project_id: str, db: Database, actor: Member):
         env = await db.get(Environment, (project.id, name))
         live = await db.get(Deployment, env.live_id) if env.live_id else None
         latest = await db.get(Deployment, env.latest_id) if env.latest_id else None
+        restore_target = await previous_release(db, env) if name == "staging" else None
         targets.append(
             {
                 "name": name,
@@ -155,6 +172,13 @@ async def environments(project_id: str, db: Database, actor: Member):
                 "expires_at": iso(env.expires_at),
                 "active_id": env.active_id,
                 "previous_live_id": env.previous_id,
+                "restore_target": {
+                    "id": restore_target.id,
+                    "head_sha": restore_target.head_sha,
+                    "digest": restore_target.digest,
+                }
+                if restore_target
+                else None,
                 "live": operation_read(live, project, env),
                 "latest": operation_read(latest, project, env),
             }
@@ -164,10 +188,7 @@ async def environments(project_id: str, db: Database, actor: Member):
         "repository": project.repository,
         "items": targets,
         "worker_seen": iso(project.worker_seen),
-        "worker_online": bool(
-            project.worker_seen
-            and future(project.worker_seen.replace(tzinfo=UTC) + timedelta(seconds=95))
-        ),
+        "worker_online": worker_is_online(project.worker_seen),
     }
 
 
@@ -335,7 +356,7 @@ async def restore(
 ):
     await lock_project(db, project_id)
     existing, fingerprint = await repeat(
-        db, project_id, actor.id, "restore", key, assertions.model_dump()
+        db, project_id, actor.id, "restore", key, assertions.model_dump(exclude_none=True)
     )
     if existing:
         return accepted(existing)
@@ -344,9 +365,11 @@ async def restore(
         raise conflict("staging_busy")
     if env.live_id != assertions.live_deployment_id:
         raise conflict("staging_version_changed")
-    previous = await db.get(Deployment, env.previous_id) if env.previous_id else None
-    if not previous or previous.status != "succeeded" or not previous.digest:
+    previous = await previous_release(db, env)
+    if previous is None:
         raise conflict("no_previous_release")
+    if assertions.restore_deployment_id and assertions.restore_deployment_id != previous.id:
+        raise conflict("restore_target_changed")
     operation = await reserve(
         db,
         request.app.state.settings,

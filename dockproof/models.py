@@ -103,6 +103,24 @@ class ReviewSession(Base):
     def managed(self) -> bool:
         return self.release_snapshot is not None
 
+    @property
+    def decision_status(self) -> ReviewStatus:
+        if self.status == ReviewStatus.approved and self.overall_decision == Decision.blocked:
+            return ReviewStatus.awaiting_approval
+        return self.status
+
+    @property
+    def approval_invalidated(self) -> bool:
+        return (
+            self.overall_decision == Decision.blocked
+            and self.approval is not None
+            and self.approval.decision == "approve"
+        )
+
+    @property
+    def effective_approval(self) -> "HumanDecision | None":
+        return None if self.approval_invalidated else self.approval
+
 
 class AgentTask(Base):
     __tablename__ = "agent_tasks"

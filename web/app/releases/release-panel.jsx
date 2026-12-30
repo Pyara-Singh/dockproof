@@ -14,6 +14,8 @@ const labels = {
   review_approval_required: "Record the human review decision before approving the release.",
   github_revision_unavailable: "GitHub could not confirm the current PR. Try again.",
   staging_busy: "Staging already has an operation in progress.",
+  staging_version_changed: "Staging changed. Review the current release before restoring.",
+  restore_target_changed: "The previous release changed. Review the new restore target.",
 };
 
 function message(error) {
@@ -248,7 +250,7 @@ export function DemoReleases({ projectId, onReview }) {
 export function Environments({ config, session }) {
   const [targets, setTargets] = useState(null);
   const [history, setHistory] = useState({ items: [], next_offset: null });
-  const [edit, setEdit] = useState(false);
+  const [restore, setRestore] = useState(null);
   const [error, setError] = useState("");
   const { operation, inspect } = useOperation();
   const actions = useActions();
@@ -271,6 +273,9 @@ export function Environments({ config, session }) {
   }, [refresh]);
 
   const latest = targets?.items.map((target) => `${target.latest?.id}:${target.latest?.status}`).join();
+  const staging = targets?.items.find((target) => target.name === "staging");
+  const restoreChanged = restore && (Boolean(staging?.active_id) ||
+    staging?.live?.id !== restore.liveId || staging?.restore_target?.id !== restore.release.id);
   useEffect(() => {
     let cancelled = false;
     request(`${root}/deployments`).then((next) => {
@@ -292,17 +297,31 @@ export function Environments({ config, session }) {
         <p>Latest attempt {target.latest ? `${target.latest.action} · ${statusLabel(target.latest.status)}` : "None"}</p>
         {target.owner_review_id && <Link href={`/?review=${target.owner_review_id}`}>Open assigned PR review</Link>}
         {target.expires_at && <p>Preview expires {new Date(target.expires_at).toLocaleString()}</p>}
-        {target.name === "staging" && session.reviewer && target.previous_live_id && !target.active_id && (
-          edit ? <div className="release-buttons">
-            <button className="secondary-button" disabled={actions.busy} onClick={() => actions.act(async () => {
-              const next = await actions.post(`${root}/staging/restore`, { live_deployment_id: target.live.id });
-              setEdit(false);
-              await inspect(next.deployment_id);
-              await refresh();
-            })}>Confirm restore</button>
-            <button className="secondary-button" onClick={() => setEdit(false)}>Cancel</button>
-          </div> : <button className="secondary-button" onClick={() => setEdit(true)}>Restore previous release</button>
-        )}
+        {target.name === "staging" && session.reviewer && (restore ? (
+          <section aria-label="Confirm staging restore">
+            <h3>Restore this release to staging</h3>
+            <dl>
+              <dt>Revision</dt><dd><code>{restore.release.head_sha}</code></dd>
+              <dt>Image digest</dt><dd><code>{restore.release.digest}</code></dd>
+            </dl>
+            {restoreChanged && <p role="status">Staging changed. Cancel and review the current restore target.</p>}
+            <div className="release-buttons">
+              <button className="secondary-button" disabled={actions.busy || restoreChanged} onClick={() => actions.act(async () => {
+                const next = await actions.post(`${root}/staging/restore`, {
+                  live_deployment_id: restore.liveId, restore_deployment_id: restore.release.id,
+                });
+                setRestore(null);
+                await inspect(next.deployment_id);
+                await refresh();
+              })}>Confirm restore</button>
+              <button className="secondary-button" disabled={actions.busy} onClick={() => setRestore(null)}>Cancel</button>
+            </div>
+          </section>
+        ) : target.restore_target && target.live && !target.active_id && (
+          <button className="secondary-button" onClick={() => setRestore({
+            liveId: target.live.id, release: target.restore_target,
+          })}>Restore previous release</button>
+        ))}
       </article>)}
     </div>
     <h2>Deployment history</h2>

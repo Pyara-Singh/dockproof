@@ -45,10 +45,13 @@ The hosted setup uses the providers' entry-level plans. Check the active limits 
 
 ## Release policy and recovery
 
+Blocked reviews cannot be approved. The reviewer can request changes. If an older version recorded an approval on a blocked review, DockProof displays the review as blocked and treats that approval as ineffective.
+
 - GitHub review evidence identifies one base and head. Staging requires an open eligible PR, an approved human review, a completed reproduction check with a successful head result and evidence from both revisions, a current verified preview, and an explicit digest approval. A blocked advisory verdict prevents promotion.
 - Approval data is immutable. Snapshot invalidation and preview expiration remove its eligibility. The worker checks the current GitHub revision immediately before mutation and records a timeline event if it moves after submission. Use **Refresh from GitHub** to pick up a base branch change that arrived without a PR webhook.
 - GitHub workflow dispatch and Render submission intent are persisted before their network calls. The worker correlates GitHub runs by deployment UUID and Render deploys by API trigger, submission window, and resolved digest. A lost response can leave a target in reconciliation. Inspect the provider logs and the operation timeline while the reservation remains held. Avoid submitting replacement deploys while the worker is reconciling.
 - A successful operation requires Render's deploy ID and live status, an exact resolved digest, and matching app health and revision probes. The dashboard preserves the last verified deployment and displays it separately from the latest attempt. A failed staging operation reports whether the previous deployment was independently verified. Restore creates a new staging deployment from the retained digest.
+- Before a restore, the confirmation displays the destination revision and image digest. If staging or the available restore target changes while the confirmation is open, reopen it to review the updated values.
 - Preview readiness starts the TTL. An expired or invalid assignment retains the slot until the pinned placeholder passes verification. A definitive placeholder failure schedules a later cleanup attempt and keeps the slot unavailable meanwhile.
 
 ## Verify a hosted release

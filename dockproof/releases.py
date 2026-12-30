@@ -34,6 +34,10 @@ def future(value) -> bool:
     return bool(value and value.replace(tzinfo=UTC) > utcnow())
 
 
+def worker_is_online(seen) -> bool:
+    return bool(seen and future(seen.replace(tzinfo=UTC) + timedelta(seconds=95)))
+
+
 def conflict(code: str, **details) -> HTTPException:
     return HTTPException(409, detail={"code": code, **details})
 

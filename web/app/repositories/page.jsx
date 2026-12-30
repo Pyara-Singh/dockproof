@@ -7,7 +7,9 @@ export default function RepositoriesPage() {
     const [reviews, setReviews] = useState([]);
     const [error, setError] = useState("");
     const [loading, setLoading] = useState(true);
+    const [config, setConfig] = useState(null);
     useEffect(() => {
+        void api.releaseConfig().then(setConfig, () => {});
         void api.listReviews()
             .then((data) => setReviews(data.items))
             .catch((reason) => setError(reason instanceof Error ? reason.message : "Could not load repositories"))
@@ -19,7 +21,7 @@ export default function RepositoriesPage() {
             grouped.set(review.pull_request.repository, [...(grouped.get(review.pull_request.repository) ?? []), review]);
         return [...grouped.entries()].map(([name, items]) => ({ name, latest: items[0], count: items.length }));
     }, [reviews]);
-    return <main className="utility-page"><header className="utility-header"><div><p className="eyebrow">Workspace</p><h1>Repositories</h1></div><nav className="utility-nav"><Link href="/">Review queue</Link><Link href="/coding">Coding agent</Link><Link href="/policies">Policies</Link></nav></header>
+    return <main className="utility-page"><header className="utility-header"><div><p className="eyebrow">Workspace</p><h1>Repositories</h1></div><nav className="utility-nav"><Link href="/">Review queue</Link>{config?.hosted === false && <Link href="/coding">Coding agent</Link>}<Link href="/policies">Policies</Link></nav></header>
     {error && <p className="coding-error">{error}</p>}
     {loading && <p className="utility-empty"><LoaderCircle className="spin"/> Loading repositories…</p>}
     {!loading && !error && !reviews.length && <p className="utility-empty">No pull-request reviews have been received yet.</p>}

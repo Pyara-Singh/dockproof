@@ -9,9 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dockproof.database import SessionFactory, get_session
 from dockproof.demo import DEMO_DATA
 from dockproof.events import KafkaReviewQueue
-from dockproof.models import ReviewStatus, utcnow
+from dockproof.models import Decision, ReviewStatus, utcnow
 from dockproof.release_models import Delivery, ReviewSnapshot
-from dockproof.releases import lock_project, queue
+from dockproof.releases import conflict, lock_project, queue
 from dockproof.repository import (
     create_review,
     get_review,
@@ -124,12 +124,14 @@ async def decide_review(
     review = await get_review(session, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="Review not found")
-    if review.status != ReviewStatus.awaiting_approval:
-        raise HTTPException(status_code=409, detail="Review is not awaiting human approval")
     identity = payload.reviewer
     if request.app.state.settings.app_mode == "hosted" or snapshot:
         actor = await reviewer(await member(request, session))
         identity = f"{actor.login} ({actor.id})"
+    if review.decision_status != ReviewStatus.awaiting_approval:
+        raise HTTPException(status_code=409, detail="Review is not awaiting human approval")
+    if payload.decision == "approve" and review.overall_decision == Decision.blocked:
+        raise conflict("review_blocked")
     await save_human_decision(
         session,
         review,
@@ -156,7 +158,7 @@ async def review_event_stream(review_id: str) -> AsyncIterator[str]:
             if version != last_version:
                 yield f"event: review\ndata: {json.dumps(data)}\n\n"
                 last_version = version
-            if review.status in {
+            if review.decision_status in {
                 ReviewStatus.awaiting_approval,
                 ReviewStatus.approved,
                 ReviewStatus.rejected,

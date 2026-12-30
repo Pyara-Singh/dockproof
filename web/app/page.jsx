@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { API_URL, api } from "@/lib/api";
 import { DemoReleases, PublicDemo, ReviewRelease, SignIn, useDashboardSession } from "./releases/release-panel";
+import SystemStatus from "./system-status";
 const scenarioLabels = {
     "secure-fix": "Verified fix",
     "incomplete-fix": "Incomplete fix",
@@ -182,7 +183,7 @@ export default function Dashboard() {
           <Link className="nav-item active" href="/"><Activity aria-hidden/><span>Review queue</span><b>{reviews.length}</b></Link>
           <Link className="nav-item" href="/repositories"><GitPullRequest aria-hidden/><span>Repositories</span></Link>
           {config?.enabled && <Link className="nav-item" href="/releases"><Activity aria-hidden/><span>Environments</span></Link>}
-          {!config?.hosted && <Link className="nav-item" href="/coding"><FlaskConical aria-hidden/><span>Coding agent</span></Link>}
+          {config?.hosted === false && <Link className="nav-item" href="/coding"><FlaskConical aria-hidden/><span>Coding agent</span></Link>}
           <Link className="nav-item" href="/policies"><ShieldCheck aria-hidden/><span>Policies</span></Link>
         </nav>
 
@@ -197,10 +198,7 @@ export default function Dashboard() {
           </div>
         </div>
 
-        <div className="system-card">
-          <div><span className="pulse"/> System operational</div>
-          <p>5 agents ready · sandbox policy enforced</p>
-        </div>
+        <SystemStatus />
       </aside>
 
       <section className="workspace">
@@ -306,7 +304,14 @@ export default function Dashboard() {
                 <div><p className="eyebrow">Human-in-the-loop gate</p><h2>{selected.approval ? `Decision recorded: ${selected.approval.decision}` : "Evidence is ready for your judgment"}</h2></div>
               </div>
               <div className="approval-actions">
-                {selected.status === "awaiting_approval" ? (<><button className="reject-button" disabled={(config?.hosted || selected.managed) && !session?.reviewer} onClick={() => void decide("reject")}><X /> Request changes</button><button className="approve-button" disabled={(config?.hosted || selected.managed) && !session?.reviewer} onClick={() => void decide("approve")}><Check /> Approve change</button></>) : selected.status === "running" || selected.status === "queued" ? (<span className="collecting"><LoaderCircle className="spin"/> Collecting evidence</span>) : !selected.managed && (<button className="secondary-button" onClick={() => void rerun()}><RefreshCw /> Run review again</button>)}
+                {selected.status === "awaiting_approval" ? (<>
+                  {selected.overall_decision === "blocked" && <p role="status">
+                    {selected.approval_invalidated ? "A previous approval is invalid because this review is blocked." : "This review is blocked. Resolve the findings before approval."}
+                  </p>}
+                  <button className="reject-button" disabled={(config?.hosted || selected.managed) && !session?.reviewer} onClick={() => void decide("reject")}><X /> Request changes</button>
+                  {selected.overall_decision !== "blocked" &&
+                    <button className="approve-button" disabled={(config?.hosted || selected.managed) && !session?.reviewer} onClick={() => void decide("approve")}><Check /> Approve change</button>}
+                </>) : selected.status === "running" || selected.status === "queued" ? (<span className="collecting"><LoaderCircle className="spin"/> Collecting evidence</span>) : !selected.managed && (<button className="secondary-button" onClick={() => void rerun()}><RefreshCw /> Run review again</button>)}
               </div>
             </section>
             {config?.enabled && session && selected.managed && !config.fake && <button className="secondary-button" onClick={() => void rerun()}><RefreshCw /> Refresh from GitHub</button>}

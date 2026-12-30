@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from dockproof.models import Decision, ReviewStatus, TaskStatus
 
@@ -82,7 +82,7 @@ class ReviewRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    status: ReviewStatus
+    status: ReviewStatus = Field(validation_alias=AliasChoices("decision_status", "status"))
     overall_decision: Decision | None
     alignment_score: float | None
     risk_score: float | None
@@ -96,7 +96,11 @@ class ReviewRead(BaseModel):
     updated_at: datetime
     pull_request: PullRequestRead
     tasks: list[TaskRead] = Field(default_factory=list)
-    approval: HumanDecisionRead | None = None
+    approval: HumanDecisionRead | None = Field(
+        default=None,
+        validation_alias=AliasChoices("effective_approval", "approval"),
+    )
+    approval_invalidated: bool = False
     managed: bool = False
 
 

@@ -88,6 +88,16 @@ export default function CodingPage() {
     function toggle(path) {
         setSelectedPaths((current) => current.includes(path) ? current.filter((item) => item !== path) : [...current, path]);
     }
+    if (policies?.app_mode !== "local") {
+        return <main className="coding-page">
+          <header className="coding-header"><h1>Guarded Coding Agent</h1><Link href="/" className="secondary-button">Back to reviews</Link></header>
+          <section className="coding-notice"><ShieldCheck /><p>
+            {error || (policies?.app_mode === "hosted"
+                ? "The Coding Agent is available in a local DockProof installation."
+                : "Checking Coding Agent settings…")}
+          </p></section>
+        </main>;
+    }
     return (<main className="coding-page">
       <header className="coding-header"><div><p className="eyebrow">Guarded Coding Agent</p><h1>Draft. Review. Commit.</h1></div><Link href="/" className="secondary-button">Back to reviews</Link></header>
       <section className="coding-notice"><ShieldCheck /><p>{codingEnabled ? "Nothing is written while drafting. Only files you select are committed locally after approval." : "Coding Agent is currently disabled. Enable it in your backend .env file before creating drafts."}</p></section>

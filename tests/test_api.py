@@ -1,6 +1,9 @@
 from fastapi.testclient import TestClient
 
 from dockproof.api import app
+from dockproof.config import get_settings
+from dockproof.database import SessionFactory
+from dockproof.models import HumanDecision, ReviewSession, ReviewStatus
 
 
 def test_health() -> None:
@@ -17,6 +20,22 @@ def test_policy_status_does_not_expose_credentials() -> None:
     data = response.json()
     assert data["review"]["human_approval_required"] is True
     assert "github_token" not in str(data).lower()
+
+
+def test_hosted_policies_report_local_features_disabled(monkeypatch) -> None:
+    with TestClient(app) as client:
+        settings = get_settings()
+        monkeypatch.setattr(settings, "app_mode", "hosted")
+        monkeypatch.setattr(settings, "coding_agent_enabled", True)
+        monkeypatch.setattr(settings, "coding_auto_push", True)
+        monkeypatch.setattr(settings, "sandbox_backend", "local")
+        monkeypatch.setattr(settings, "allow_local_execution", True)
+        data = client.get("/api/v1/system/policies").json()
+        assert data["app_mode"] == "hosted"
+        assert data["coding_agent"]["enabled"] is False
+        assert data["coding_agent"]["remote_push_enabled"] is False
+        assert data["execution"]["backend"] == "disabled"
+        assert data["execution"]["local_execution_enabled"] is False
 
 
 def test_secure_demo_produces_evidence_and_accepts_human_decision() -> None:
@@ -44,11 +63,40 @@ def test_secure_demo_produces_evidence_and_accepts_human_decision() -> None:
 def test_security_regression_is_blocked() -> None:
     with TestClient(app) as client:
         created = client.post("/api/v1/reviews/demo", json={"scenario": "risky-change"})
-        review = client.get(f"/api/v1/reviews/{created.json()['id']}").json()
+        review_id = created.json()["id"]
+        url = f"/api/v1/reviews/{review_id}"
+        review = client.get(url).json()
+        approval = client.post(f"{url}/decision", json={"decision": "approve"})
+        assert approval.status_code == 409
+        assert approval.json()["detail"]["code"] == "review_blocked"
+        assert client.get(url).json()["approval"] is None
+        rejected = client.post(f"{url}/decision", json={"decision": "reject"})
+        assert rejected.status_code == 200
+        assert rejected.json()["status"] == "rejected"
     assert review["overall_decision"] == "blocked"
     security = next(task for task in review["tasks"] if task["agent_role"] == "security")
     assert security["status"] == "failed"
     assert any(finding["severity"] == "critical" for finding in security["findings"])
+
+
+def test_legacy_blocked_approval_is_ineffective() -> None:
+    async def record_old_approval(review_id: str) -> None:
+        async with SessionFactory() as db, db.begin():
+            review = await db.get(ReviewSession, review_id)
+            review.status = ReviewStatus.approved
+            db.add(HumanDecision(session_id=review_id, decision="approve"))
+
+    with TestClient(app) as client:
+        created = client.post("/api/v1/reviews/demo", json={"scenario": "risky-change"})
+        review_id = created.json()["id"]
+        client.portal.call(record_old_approval, review_id)
+        url = f"/api/v1/reviews/{review_id}"
+        review = client.get(url).json()
+        assert review["status"] == "awaiting_approval"
+        assert review["overall_decision"] == "blocked"
+        assert review["approval_invalidated"] is True
+        assert review["approval"] is None
+        assert client.post(f"{url}/decision", json={"decision": "reject"}).status_code == 200
 
 
 def test_incomplete_fix_needs_work() -> None:

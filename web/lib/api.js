@@ -20,6 +20,7 @@ export async function request(path, options) {
 }
 export const api = {
     releaseConfig: () => request("/release-config"),
+    systemStatus: (signal) => request("/system/status", { signal }),
     session: async () => {
         csrf = undefined;
         const session = await request("/auth/session");

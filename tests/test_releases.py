@@ -67,6 +67,11 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
     monkeypatch.setattr(settings, "github_webhook_secret", "test-webhook-secret")
     with TestClient(app) as client:
         environments_url = f"{API}/projects/demo/environments"
+        assert client.get(f"{API}/system/status").json() == {
+            "api": "online",
+            "database": "online",
+            "release_worker": "offline",
+        }
         assert client.get(environments_url).status_code == 401
         assert client.post(f"{API}/auth/local", follow_redirects=False).status_code == 403
         assert (
@@ -313,6 +318,12 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
         assert operation(failed)["status"] == "failed"
         assert operation(failed)["fallback_verified"]
         assert env("staging")["live"]["id"] == candidate
+        assert client.get(f"{API}/system/status").json()["release_worker"] == "online"
+        assert env("staging")["restore_target"] == {
+            "id": live,
+            "head_sha": assertions["head_sha"],
+            "digest": digest,
+        }
 
         stale = post(
             "/projects/demo/staging/restore",
@@ -320,8 +331,17 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
             "stale-restore",
         )
         assert stale.json()["detail"]["code"] == "staging_version_changed"
+        wrong_target = post(
+            "/projects/demo/staging/restore",
+            {"live_deployment_id": candidate, "restore_deployment_id": candidate},
+            "stale-target",
+        )
+        assert wrong_target.status_code == 409
+        assert wrong_target.json()["detail"]["code"] == "restore_target_changed"
         restore = post(
-            "/projects/demo/staging/restore", {"live_deployment_id": candidate}, "restore"
+            "/projects/demo/staging/restore",
+            {"live_deployment_id": candidate, "restore_deployment_id": live},
+            "restore",
         )
         assert restore.status_code == 202, restore.text
         restored_id = restore.json()["deployment_id"]
