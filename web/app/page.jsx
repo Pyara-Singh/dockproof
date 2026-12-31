@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { API_URL, api } from "@/lib/api";
 import { DemoReleases, PublicDemo, ReviewRelease, SignIn, useDashboardSession } from "./releases/release-panel";
 import SystemStatus from "./system-status";
+
+const pendingReviewKey = "dockproof:pending-review";
 const scenarioLabels = {
     "secure-fix": "Verified fix",
     "incomplete-fix": "Incomplete fix",
@@ -110,14 +112,34 @@ export default function Dashboard() {
         return () => clearInterval(timer);
     }, [loadReviews, config?.enabled, config?.hosted, session]);
     useEffect(() => {
-        setRequestedReviewId(new URLSearchParams(window.location.search).get("review"));
+        const review = new URLSearchParams(window.location.search).get("review");
+        let previousReview = null;
+        try {
+            previousReview = sessionStorage.getItem(pendingReviewKey);
+        } catch {
+            // Review links still work with browser storage disabled.
+        }
+        setRequestedReviewId(review || previousReview);
     }, []);
     useEffect(() => {
         if (requestedReviewId && reviews.some((review) => review.id === requestedReviewId)) {
             setSelectedId(requestedReviewId);
             setRequestedReviewId(null);
+            try {
+                sessionStorage.removeItem(pendingReviewKey);
+            } catch {
+                // The review is already selected.
+            }
         }
     }, [requestedReviewId, reviews]);
+    function rememberReview() {
+        if (!requestedReviewId) return;
+        try {
+            sessionStorage.setItem(pendingReviewKey, requestedReviewId);
+        } catch {
+            // Sign-in remains available with browser storage disabled.
+        }
+    }
     useEffect(() => {
         if (!selected || !["queued", "running"].includes(selected.status))
             return;
@@ -228,7 +250,7 @@ export default function Dashboard() {
         {error && <div className="error-banner"><AlertTriangle /> {error}<button onClick={() => setError("")}><X /></button></div>}
         {notice && <div className="release-panel" role="status">{notice} <button onClick={() => setNotice("")} aria-label="Dismiss notice"><X /></button></div>}
 
-        {config?.enabled && !session && <SignIn config={config} onSignIn={refreshSession} />}
+        {config?.enabled && !session && <SignIn config={config} onSignIn={refreshSession} onGitHubSignIn={rememberReview} />}
         {config?.fake && session && <DemoReleases projectId={config.project_id} onReview={async (id) => {
             setRequestedReviewId(null);
             await loadReviews();

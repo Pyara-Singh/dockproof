@@ -88,11 +88,11 @@ function useActions() {
   return { act, post, busy, error };
 }
 
-export function SignIn({ config, onSignIn }) {
+export function SignIn({ config, onSignIn, onGitHubSignIn }) {
   const actions = useActions();
   return <section className="release-panel">
     <h2>Release dashboard</h2>
-    {config.oauth && <a className="secondary-button" href="/api/v1/auth/login">Sign in with GitHub</a>}
+    {config.oauth && <a className="secondary-button" href="/api/v1/auth/login" onClick={onGitHubSignIn}>Sign in with GitHub</a>}
     {config.fake && <button className="secondary-button" disabled={actions.busy} onClick={() => actions.act(async () => {
       await fetch("/api/v1/auth/local", { method: "POST" }).then((response) => {
         if (!response.ok) throw new Error("Local sign-in failed");
