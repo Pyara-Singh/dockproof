@@ -3,6 +3,7 @@
 DockProof reviews pull requests, builds previews, and promotes verified image digests to
 staging with explicit approval. It records the live release and can restore a previous version.
 See the [release platform runbook](docs/releases.md) for the offline demo and hosted setup.
+The [hosted demo evidence](docs/hosted-demo-evidence.md) records the commits, image digests, and timings observed in the live release flow.
 
 The Guarded Coding Agent takes a requested change through review:
 
