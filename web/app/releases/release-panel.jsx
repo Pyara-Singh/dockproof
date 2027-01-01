@@ -21,6 +21,7 @@ const labels = {
   preview_unverified: "The active preview could not be verified.",
   github_revision_unavailable: "GitHub could not confirm the current PR. Try again.",
   staging_busy: "Staging already has an operation in progress.",
+  render_update_failed: "Render could not bring the staging deployment online.",
   staging_version_changed: "Staging changed. Review the current release before restoring.",
   restore_target_changed: "The previous release changed. Review the new restore target.",
 };
@@ -41,6 +42,10 @@ export function releaseVerdict(release, reviewer = false) {
   if (!release.eligible) return ["Ineligible PR", "Use an allowed branch in the connected repository."];
   if (release.promotion_status === "succeeded") return ["Promotion verified", "This revision was verified in staging. See Environments for the current deployment."];
   if (activeStates.has(release.promotion_status)) return ["Promoting", "Verifying staging against the approved digest."];
+  if (release.promotion_status === "failed" || release.promotion_status === "superseded") {
+    const title = release.promotion_status === "failed" ? "Staging promotion failed" : "Staging promotion stopped";
+    return [title, labels[release.promotion_error] || "See the staging deployment timeline for details."];
+  }
   if (release.ci?.state !== "passed") return [
     release.ci?.state === "failed" ? "Blocked by CI" : "Waiting for required CI",
     labels[release.ci?.state === "unavailable" ? "github_ci_unavailable" : `required_ci_${release.ci?.state}`] ||
@@ -223,7 +228,6 @@ export function ReviewRelease({ review, session, refreshRevision }) {
   const [release, setRelease] = useState(null);
   const [approvalPrompt, setApprovalPrompt] = useState(null);
   const [refreshError, setRefreshError] = useState("");
-  const [promotionId, setPromotionId] = useState(null);
   const preview = useOperation();
   const promotion = useOperation();
   const actions = useActions();
@@ -250,8 +254,8 @@ export function ReviewRelease({ review, session, refreshRevision }) {
     if (release?.preview_id) void preview.inspect(release.preview_id);
   }, [release?.preview_id, release?.reserved, preview.inspect]);
   useEffect(() => {
-    if (release?.promotion_id && !promotionId) void promotion.inspect(release.promotion_id);
-  }, [release?.promotion_id, promotionId, promotion.inspect]);
+    if (release?.promotion_id) void promotion.inspect(release.promotion_id);
+  }, [release?.promotion_id, promotion.inspect]);
   if (!release) return <section className="release-panel">
     <h2>Release gate</h2>
     <p role="status">{refreshError || "Loading release evidence…"}</p>
@@ -266,15 +270,17 @@ export function ReviewRelease({ review, session, refreshRevision }) {
   const approved = ready && release.approval?.digest === operation.digest &&
     release.approval.head_sha === operation.head_sha;
   const canApprove = ready && ci?.state === "passed" && !refreshError && session.reviewer;
-  const promoted = Boolean(release.approval && promotion.operation?.approval_id === release.approval.id &&
-    promotion.operation.status === "succeeded");
+  const promotionOperation = release.promotion_id === promotion.operation?.id ? promotion.operation : null;
+  const promotionStatus = promotionOperation?.status ?? release.promotion_status;
+  const promotionError = promotionOperation ? promotionOperation.error?.code : release.promotion_error;
   const verdict = refreshError ? ["Evidence unavailable", "Retry when the release API is reachable."] :
     releaseVerdict({
       ...release,
       approval: approved ? release.approval : null,
       preview_ready: ready,
       preview_status: operation?.status || release.preview_status,
-      promotion_status: promotion.operation?.status || release.promotion_status,
+      promotion_status: promotionStatus,
+      promotion_error: promotionError,
     }, session.reviewer);
   return <section className="release-panel" aria-label="Release gate">
     <h2>Release gate</h2>
@@ -321,13 +327,13 @@ export function ReviewRelease({ review, session, refreshRevision }) {
         <button className="secondary-button" onClick={() => setApprovalPrompt(null)}>Cancel</button>
       </div>
     </div> : <button className="secondary-button" onClick={() => setApprovalPrompt(operation.id)}>Approve for staging</button>)}
-    {canApprove && approved && !promoted && !activeStates.has(promotion.operation?.status) &&
+    {canApprove && approved && promotionStatus !== "succeeded" && !activeStates.has(promotionStatus) &&
       <button className="secondary-button" disabled={actions.busy} onClick={() => actions.act(async () => {
-        const result = await actions.post(`/approvals/${release.approval.id}/promote`);
-        setPromotionId(result.deployment_id);
-        await promotion.inspect(result.deployment_id);
-      })}>Promote to staging</button>}
-    <Operation operation={promotion.operation} />
+        await actions.post(`/approvals/${release.approval.id}/promote`);
+        await refresh();
+      })}>{promotionStatus === "failed" || promotionStatus === "superseded"
+        ? "Retry staging promotion" : "Promote to staging"}</button>}
+    <Operation operation={promotionOperation} />
     {(actions.error || preview.error || promotion.error) && <p role="alert">{actions.error || preview.error || promotion.error}</p>}
   </section>;
 }

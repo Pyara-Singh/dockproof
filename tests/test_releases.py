@@ -425,6 +425,10 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
         assert operation(failed)["status"] == "failed"
         assert operation(failed)["fallback_verified"]
         assert env("staging")["live"]["id"] == candidate
+        failed_release = client.get(f"{API}/reviews/{bad}/release").json()
+        assert failed_release["promotion_id"] == failed
+        assert failed_release["promotion_status"] == "failed"
+        assert failed_release["promotion_error"] == "render_update_failed"
         assert client.get(f"{API}/system/status").json()["release_worker"] == "online"
         assert env("staging")["restore_target"] == {
             "id": live,
@@ -465,6 +469,10 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
         response = post(f"/approvals/{approval['id']}/promote", key="inflight-stale")
         assert response.status_code == 202
         stale_id = response.json()["deployment_id"]
+        retrying_release = client.get(f"{API}/reviews/{bad}/release").json()
+        assert retrying_release["promotion_id"] == stale_id
+        assert retrying_release["promotion_status"] == "queued"
+        assert retrying_release["promotion_error"] is None
 
         async def change_revision():
             async with SessionFactory() as db, db.begin():

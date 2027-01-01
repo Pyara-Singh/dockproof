@@ -316,7 +316,21 @@ async def review_release(review_id: str, request: Request, db: Database, actor: 
         and preview.digest is not None
     )
     owner = await db.get(ReviewSnapshot, env.owner_id) if env.owner_id else None
-    promotion = await existing_promotion(db, approval.id) if approval else None
+    promotion = (
+        await db.scalar(
+            select(Deployment)
+            .join(ReleaseApproval, ReleaseApproval.id == Deployment.approval_id)
+            .where(
+                ReleaseApproval.preview_id == preview_id,
+                Deployment.project_id == snapshot.project_id,
+                Deployment.action == "promote",
+            )
+            .order_by(Deployment.created_at.desc(), Deployment.id.desc())
+            .limit(1)
+        )
+        if preview_id
+        else None
+    )
     result = {
         "lifecycle": lifecycle or "open",
         "current": snapshot.current,
@@ -328,6 +342,7 @@ async def review_release(review_id: str, request: Request, db: Database, actor: 
         "preview_status": preview.status if preview else None,
         "promotion_id": promotion.id if promotion else None,
         "promotion_status": promotion.status if promotion else None,
+        "promotion_error": promotion.error if promotion else None,
         "reserved": env.owner_id == review_id,
         "expires_at": iso(env.expires_at) if env.owner_id == review_id else None,
         "preview_slot": {
