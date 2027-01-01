@@ -32,6 +32,11 @@ class CIResult:
     def read(self) -> dict:
         return asdict(self)
 
+    @classmethod
+    def from_record(cls, data: dict) -> "CIResult":
+        return cls(data["head_sha"], data["state"],
+                   tuple(Check(**check) for check in data["checks"]), data["simulated"])
+
 
 def simulated_ci(head_sha: str, state: str = "passed") -> CIResult:
     return CIResult(head_sha, state, (Check("dockproof-ci", state),), simulated=True)

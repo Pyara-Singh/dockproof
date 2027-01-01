@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import io
@@ -17,7 +18,7 @@ from dockproof.ci import CIResult, simulated_ci
 from dockproof.config import get_settings
 from dockproof.database import SessionFactory
 from dockproof.models import utcnow
-from dockproof.release_models import Deployment, Environment, ReleaseJob, ReviewSnapshot
+from dockproof.release_models import Deployment, Environment, Project, ReleaseJob, ReviewSnapshot
 from dockproof.release_providers import (
     Observation,
     ProviderFailure,
@@ -28,6 +29,7 @@ from dockproof.release_providers import (
     validate_artifact,
 )
 from dockproof.release_worker import ReleaseWorker
+from dockproof.routes.deployments import worker_check
 
 API = "/api/v1"
 ORIGIN = "http://localhost:3000"
@@ -128,8 +130,6 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
                 target.expires_at = utcnow() - timedelta(seconds=1)
 
         async def simulate_dead_worker(deployment_id):
-            from dockproof.release_models import Project
-
             past = utcnow() - timedelta(seconds=1)
             async with SessionFactory() as db, db.begin():
                 project = await db.get(Project, "demo")
@@ -279,6 +279,26 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
         client.portal.call(drain, adapter)
         assert operation(first)["status"] == "ready"
         digest = operation(first)["digest"]
+        async def check_through_worker():
+            async def verify():
+                async with SessionFactory() as db:
+                    return await worker_check(db, await db.get(Project, "demo"), "verify", first)
+
+            request = asyncio.create_task(verify())
+            try:
+                async with asyncio.timeout(5):
+                    while not request.done():
+                        await asyncio.sleep(0.1)
+                        await drain(once=True)
+                return await request
+            finally:
+                if not request.done():
+                    request.cancel()
+
+        worker_evidence = client.portal.call(check_through_worker)
+        assert worker_evidence.state == "passed"
+        assert worker_evidence.head_sha == assertions["head_sha"]
+        assert worker_evidence.checks[0].name == "dockproof-ci"
         approval_url = f"/deployments/{first}/approval"
         assert post(approval_url, {**assertions, "digest": "sha256:" + "0" * 64}).status_code == 409
         original_ci = Providers.ci

@@ -29,7 +29,6 @@ async def lifespan(app: FastAPI):
         await create_schema()
     await register_project(settings)
     app.state.settings = settings
-    app.state.ci_display_cache = {}
     runtime = settings
     if settings.app_mode == "hosted":
         runtime = settings.model_copy(update={"sandbox_backend": "disabled", "github_token": "",

@@ -105,7 +105,7 @@ class ReleaseWorker:
             select(ReleaseJob.id)
             .where(available)
             .order_by(
-                case((ReleaseJob.kind == "verify", 0), else_=1),
+                case((ReleaseJob.kind == "verify", 0), (ReleaseJob.kind == "ci", 1), else_=2),
                 ReleaseJob.run_after,
                 ReleaseJob.id,
             )
@@ -176,11 +176,14 @@ class ReleaseWorker:
     async def process(self, job):
         pending = None
         failed = None
+        result = None
         try:
             if job.kind == "review":
                 await self.refresh_review(job.reference)
             elif job.kind == "verify":
-                await self.verify_preview(job.reference)
+                result = await self.verify_release(job.reference)
+            elif job.kind == "ci":
+                result = await self.read_ci(job.reference)
             else:
                 await self.deploy(job.reference)
         except ProviderPending as exc:
@@ -199,8 +202,10 @@ class ReleaseWorker:
                 if pending and current.attempts >= 12:
                     failed, pending = pending, None
                 delivery.status = "retrying" if pending else "failed" if failed else "processed"
-            elif job.kind == "verify" and pending:
-                failed, pending = "preview_verification_unavailable", None
+            elif job.kind in {"verify", "ci"}:
+                if pending:
+                    failed, pending = pending, None
+                current.result = result
             elif pending:
                 operation = await db.get(Deployment, job.reference)
                 if not future(operation.deadline) and not operation.deploy_submitted_at:
@@ -216,15 +221,36 @@ class ReleaseWorker:
                         record(db, operation, "reconciling", reason=pending)
                     operation.status = "reconciling"
                     operation.error = pending
-            current.error = (
-                "preview_verified" if job.kind == "verify" and not (pending or failed)
-                else (pending or failed or "")[:300] or None
-            )
+            current.error = (pending or failed or "")[:300] or None
             current.state = "queued" if pending else "failed" if failed else "done"
             current.lease_owner = current.lease_until = None
             if pending:
                 delay = 0 if self.providers.fake else min(60, 2 ** min(6, current.attempts))
                 current.run_after = utcnow() + timedelta(seconds=delay)
+
+    async def read_ci(self, review_id):
+        async with SessionFactory() as db:
+            snapshot = await db.get(ReviewSnapshot, review_id)
+            if not snapshot or not snapshot.current or not snapshot.eligible:
+                raise ProviderFailure("revision_changed")
+            project = await db.get(Project, snapshot.project_id)
+        return (await self.providers.ci(project, snapshot.head_sha)).read()
+
+    async def verify_release(self, preview_id):
+        async with SessionFactory() as db:
+            operation = await db.get(Deployment, preview_id)
+        if not operation or operation.action != "preview":
+            raise ProviderFailure("preview_unverified")
+        try:
+            async with SessionFactory() as db:
+                project = await db.get(Project, operation.project_id)
+            await self.validate_source(operation, project)
+        except HTTPException as exc:
+            raise ProviderFailure(exc.detail["code"]) from exc
+        result = await self.read_ci(operation.review_id)
+        if result["state"] == "passed":
+            await self.verify_preview(preview_id)
+        return result
 
     async def verify_preview(self, preview_id):
         async with SessionFactory() as db:

@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC
+from datetime import UTC, timedelta
 from time import monotonic
 from typing import Annotated, Literal
 
@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dockproof.ci import CIResult
 from dockproof.database import get_session
 from dockproof.demo import DEMO_DATA
-from dockproof.models import PullRequest, ReviewSession, ReviewStatus
+from dockproof.models import PullRequest, ReviewSession, ReviewStatus, utcnow
 from dockproof.release_models import (
     Delivery,
     Deployment,
@@ -23,7 +23,7 @@ from dockproof.release_models import (
     ReviewSnapshot,
     new_id,
 )
-from dockproof.release_providers import ProviderFailure, Providers
+from dockproof.release_providers import Providers
 from dockproof.releases import (
     DIGEST,
     PROJECT_ID,
@@ -137,43 +137,55 @@ def approval_read(approval):
     }
 
 
-async def live_evidence(settings, project, snapshot, *, verify_revision=False) -> CIResult:
-    async with httpx.AsyncClient(timeout=8) as client:
-        provider = Providers(settings, client)
-        if verify_revision and not provider.fake:
-            await matches_github(provider, project, snapshot)
-        return await provider.ci(project, snapshot.head_sha)
-
-
-async def verify_preview(request, db, project, operation):
-    settings = request.app.state.settings
-    if is_fake(settings):
-        env = await db.get(Environment, (project.id, "preview"))
-        async with httpx.AsyncClient(timeout=8) as client:
-            if not await Providers(settings, client).verify_live_preview(project, env, operation):
-                raise conflict("preview_unverified")
-        return
+async def worker_check(db, project, kind, reference, *, reuse=False):
     if not worker_is_online(project.worker_seen):
         raise HTTPException(503, detail={"code": "preview_verification_unavailable"})
-    # The worker holds the Render credential. Approval handlers never need it.
     job_id = new_id()
-    db.add(ReleaseJob(
-        id=job_id, project_id=project.id, kind="verify", reference=operation.id,
-        dedupe_key=f"verify:{job_id}",
-    ))
+    if reuse:
+        await lock_project(db, project.id)
+        recent = await db.scalar(select(ReleaseJob).where(
+            ReleaseJob.project_id == project.id, ReleaseJob.kind == kind,
+            ReleaseJob.reference == reference, ReleaseJob.run_after >= utcnow() - timedelta(seconds=65),
+        ).order_by(ReleaseJob.run_after.desc()).limit(1))
+        if recent:
+            job_id = recent.id
+    else:
+        recent = None
+    if not recent:
+        db.add(ReleaseJob(
+            id=job_id, project_id=project.id, kind=kind, reference=reference,
+            dedupe_key=f"{kind}:{job_id}",
+        ))
     await db.commit()
     end = monotonic() + 18
     while monotonic() < end:
         job = await db.get(ReleaseJob, job_id, populate_existing=True)
-        if job.state == "done" and job.error == "preview_verified":
-            return
-        if job.state == "failed" and job.error == "preview_unverified":
-            raise conflict("preview_unverified")
+        if job.state == "done" and job.result:
+            return CIResult.from_record(job.result)
+        if job.state == "failed" and job.error in {"preview_unverified", "revision_changed"}:
+            raise conflict(job.error)
         if job.state in {"failed", "done"}:
             break
         await db.rollback()
         await asyncio.sleep(0.4)
     raise HTTPException(503, detail={"code": "preview_verification_unavailable"})
+
+
+async def verify_release(request, db, project, snapshot, operation):
+    settings = request.app.state.settings
+    if is_fake(settings):
+        env = await db.get(Environment, (project.id, "preview"))
+        async with httpx.AsyncClient(timeout=8) as client:
+            provider = Providers(settings, client)
+            ci = await provider.ci(project, snapshot.head_sha)
+            require_ci(ci, snapshot.head_sha, fake=True)
+            if not await provider.verify_live_preview(project, env, operation):
+                raise conflict("preview_unverified")
+    else:
+        ci = await worker_check(db, project, "verify", operation.id)
+        if ci.state == "passed" and tuple(check.name for check in ci.checks) != settings.required_checks:
+            raise HTTPException(503, detail={"code": "github_ci_unavailable"})
+    return ci
 
 
 async def existing_promotion(db, approval_id):
@@ -186,31 +198,19 @@ async def existing_promotion(db, approval_id):
     )
 
 
-async def displayed_ci(request, project, snapshot):
+async def displayed_ci(request, db, project, snapshot):
     settings = request.app.state.settings
-    cache = request.app.state.ci_display_cache
-    key = (project.repository, snapshot.head_sha, settings.required_checks)
-    cached = cache.get(key)
-    if cached and cached[0] > monotonic():
-        return cached[1]
-    result = await live_evidence(settings, project, snapshot)
-    if len(cache) >= 128:
-        cache.pop(next(iter(cache)))
-    cache[key] = (monotonic() + 75, result)
-    return result
-
-
-async def matches_github(provider, project, snapshot):
+    if is_fake(settings):
+        async with httpx.AsyncClient(timeout=8) as client:
+            return await Providers(settings, client).ci(project, snapshot.head_sha)
+    head_sha = snapshot.head_sha
     try:
-        revision = await provider.revision(project, snapshot.number)
-    except (httpx.HTTPError, ValueError, KeyError, ProviderFailure):
-        raise HTTPException(503, detail={"code": "github_revision_unavailable"}) from None
-    if (
-        not revision.open
-        or not revision.eligible
-        or (revision.base, revision.head) != (snapshot.base_sha, snapshot.head_sha)
-    ):
-        raise conflict("revision_changed")
+        result = await worker_check(db, project, "ci", snapshot.review_id, reuse=True)
+    except HTTPException:
+        return CIResult(head_sha, "unavailable")
+    if result.head_sha != head_sha:
+        return CIResult(head_sha, "unavailable")
+    return result
 
 
 @router.get("/release-config")
@@ -313,12 +313,9 @@ async def review_release(review_id: str, request: Request, db: Database, actor: 
         and preview.status == "ready" and preview.head_sha == snapshot.head_sha
         and preview.digest is not None
     )
-    ci = await displayed_ci(
-        request, await project_of(db, snapshot.project_id), snapshot,
-    ) if current else None
     owner = await db.get(ReviewSnapshot, env.owner_id) if env.owner_id else None
     promotion = await existing_promotion(db, approval.id) if approval else None
-    return {
+    result = {
         "lifecycle": lifecycle or "open",
         "current": snapshot.current,
         "eligible": snapshot.eligible,
@@ -329,7 +326,6 @@ async def review_release(review_id: str, request: Request, db: Database, actor: 
         "preview_status": preview.status if preview else None,
         "promotion_id": promotion.id if promotion else None,
         "promotion_status": promotion.status if promotion else None,
-        "ci": ci.read() if ci else None,
         "reserved": env.owner_id == review_id,
         "expires_at": iso(env.expires_at) if env.owner_id == review_id else None,
         "preview_slot": {
@@ -340,6 +336,10 @@ async def review_release(review_id: str, request: Request, db: Database, actor: 
         },
         "approval": approval_read(approval) if approval else None,
     }
+    ci = await displayed_ci(
+        request, db, await project_of(db, snapshot.project_id), snapshot,
+    ) if current else None
+    return {**result, "ci": ci.read() if ci else None}
 
 
 @router.post("/reviews/{review_id}/preview", status_code=202)
@@ -386,9 +386,7 @@ async def approve(
     operation = await deployment_of(db, preview_id)
     snapshot = await release_gate(db, operation, evidence_assertions)
     project = await project_of(db, snapshot.project_id)
-    ci = await live_evidence(settings, project, snapshot, verify_revision=True)
-    require_ci(ci, snapshot.head_sha, fake=is_fake(settings))
-    await verify_preview(request, db, project, operation)
+    ci = await verify_release(request, db, project, snapshot, operation)
     await db.rollback()
     await lock_project(db, PROJECT_ID)
     operation = await deployment_of(db, preview_id)
@@ -433,9 +431,7 @@ async def promote(approval_id: str, request: Request, db: Database, actor: Revie
     snapshot = await promotion_gate(db, approval)
     project = await project_of(db, approval.project_id)
     operation = await deployment_of(db, approval.preview_id)
-    ci = await live_evidence(settings, project, snapshot, verify_revision=True)
-    require_ci(ci, snapshot.head_sha, fake=is_fake(settings))
-    await verify_preview(request, db, project, operation)
+    ci = await verify_release(request, db, project, snapshot, operation)
     await db.rollback()
     await lock_project(db, PROJECT_ID)
     existing, fingerprint = await repeat(db, PROJECT_ID, actor.id, "promote", key, request_data)
