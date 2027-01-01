@@ -220,6 +220,7 @@ export function ReviewRelease({ review, session, refreshRevision }) {
     labels[ci?.state === "unavailable" ? "github_ci_unavailable" : `required_ci_${ci?.state}`] ||
       "GitHub CI evidence is required for this commit.",
   ];
+  else if (activeStates.has(operation?.status)) verdict = ["Verifying preview", "DockProof is building or verifying this commit in Render."];
   else if (!ready) verdict = ["Preview required", release.reserved
     ? "Wait for the preview to verify, or inspect the deployment below."
     : "Deploy this commit to the shared preview."];
@@ -239,13 +240,12 @@ export function ReviewRelease({ review, session, refreshRevision }) {
       <dt>Digest approval</dt><dd>{approved ? "Recorded for this digest" : release.approval
         ? "Recorded for a previous preview" : "Required"}</dd>
     </dl>
-    {ci?.checks?.length > 0 && <details>
-      <summary>CI check details</summary>
-      <ul>{ci.checks.map((check) => <li key={check.name}>
+    {ci?.checks?.length > 0 && <ul className="release-checks" aria-label="Required check results">
+      {ci.checks.map((check) => <li key={check.name}>
         {check.url ? <a href={check.url} target="_blank" rel="noreferrer">{check.name}</a> : check.name}
         {" · "}{statusLabel(check.state)}
-      </li>)}</ul>
-    </details>}
+      </li>)}
+    </ul>}
     <div className="release-buttons">
       {current && !release.reserved &&
         <button className="secondary-button" disabled={actions.busy} onClick={() => actions.act(async () => {

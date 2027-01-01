@@ -34,3 +34,18 @@ The rollback confirmation displayed the original revision and digest. DockProof 
 | Baseline restored and verified live | 41 sec |
 
 Timings come from DockProof’s queued and verified events for this run, rounded to the nearest second. Render deployment IDs are `dep-dcrjaj7lot8c73faj9i0` for the preview, `dep-dcrjbm3l550s73atc7e0` for promotion, and `dep-dcrjc9h42hec73alp9b0` for restoration.
+
+
+## Exact-commit release gate
+
+On January 1, 2027 UTC, the hosted dashboard detected the required `dockproof-ci` check for
+demo PR #4 at commit `603bcf096d82cde07251dc4ddd221fe93716b9b6`. GitHub Actions completed
+the required test job and built the preview image from the same commit. The dashboard
+showed a single release verdict and required a digest approval for staging. The previous
+sections record the staging and rollback exercises that preceded this gate update.
+[Demo PR](https://github.com/Pyara-Singh/PR2-demo/pull/4) · [Required CI job](https://github.com/Pyara-Singh/PR2-demo/actions/runs/53094475973/job/164413262760) · [Image build](https://github.com/Pyara-Singh/PR2-demo/actions/runs/53095277877)
+
+The automated release test exercises preview, digest approval, staging, and rollback.
+It also verifies that failed or unavailable CI blocks approval, that a result for a
+different commit is rejected, and that failure after queueing blocks the worker before
+it submits a staging deploy.
