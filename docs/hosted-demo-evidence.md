@@ -16,6 +16,21 @@ On December 31, 2026, DockProof reviewed synthetic PR #1, requested a GitHub Act
 
 The preview and staging timings are from the application’s recorded request and verification events for this single run. After preview expiry, the preview endpoint returned the placeholder revision `f522188f8fe3609f9d22e5f079c8a87478e8f837`. [Preview version](https://pr2-preview-dkbn.onrender.com/version)
 
-## Second release and rollback
+## Second release and live rollback
 
-GitHub delivered PR #3’s webhook with HTTP 202. DockProof completed its hosted review for commit `0a3eec6124a02ba2dc6c135663866a2250375827`, including the required base-versus-head checks. The hosted review still awaited approval when this evidence was captured. Live promotion of the second release and restoration of the baseline remain to be verified. [Second pull request](https://github.com/Pyara-Singh/PR2-demo/pull/3)
+On January 1, 2027 UTC, GitHub delivered PR #3’s webhook with HTTP 202. DockProof completed the hosted review, including base-versus-head testing. An authorized reviewer approved the change, deployed its preview, and separately approved the verified image digest for staging. The build artifact, the approval, and the image Render resolved in both environments matched. Both application endpoints returned the reviewed commit. [Second pull request](https://github.com/Pyara-Singh/PR2-demo/pull/3) · [GitHub Actions build](https://github.com/Pyara-Singh/PR2-demo/actions/runs/53092577193)
+
+| Verification | Revision | Render resolved digest |
+| --- | --- | --- |
+| PR #3 preview and staging | `0a3eec6124a02ba2dc6c135663866a2250375827` | `sha256:4fbb73107dc62ddd42d16960e7116002b86160a71ff73f4380b3aaf7570d117d` |
+| Staging after rollback | `731ded33d281d1f66781902caeacaf0a0e6222c5` | `sha256:d998ad9e3b7a1311aef095b5cd5443617d5aabc9a474e57acd0a2f997010528b` |
+
+The rollback confirmation displayed the original revision and digest. DockProof submitted that exact image to Render and recorded the restore as the verified live staging deployment. A separate check of the public staging app returned HTTP 200 from `/healthz` and the baseline commit from `/version`. Both demo PRs remained unmerged. The version endpoint reflects current traffic and can change after this test. [Staging version](https://pr2-staging-dkbn.onrender.com/version)
+
+| PR #3 test step | Request to verified outcome |
+| --- | --- |
+| Preview ready | 2 min 53 sec |
+| Staging promotion live | 59 sec |
+| Baseline restored and verified live | 41 sec |
+
+Timings come from DockProof’s queued and verified events for this run, rounded to the nearest second. Render deployment IDs are `dep-dcrjaj7lot8c73faj9i0` for the preview, `dep-dcrjbm3l550s73atc7e0` for promotion, and `dep-dcrjc9h42hec73alp9b0` for restoration.
