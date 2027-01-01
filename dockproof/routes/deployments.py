@@ -157,7 +157,9 @@ async def worker_check(db, project, kind, reference, *, reuse=False):
             dedupe_key=f"{kind}:{job_id}",
         ))
     await db.commit()
-    end = monotonic() + 18
+    # Release writes wait for GitHub, Render, and the live service probes.
+    wait_seconds = 45 if kind == "verify" else 18
+    end = monotonic() + wait_seconds
     while monotonic() < end:
         job = await db.get(ReleaseJob, job_id, populate_existing=True)
         if job.state == "done" and job.result:
@@ -167,7 +169,7 @@ async def worker_check(db, project, kind, reference, *, reuse=False):
         if job.state in {"failed", "done"}:
             break
         await db.rollback()
-        await asyncio.sleep(0.4)
+        await asyncio.sleep(0.8)
     raise HTTPException(503, detail={"code": "preview_verification_unavailable"})
 
 
