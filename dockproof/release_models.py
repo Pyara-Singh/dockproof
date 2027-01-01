@@ -54,6 +54,7 @@ class ReviewSnapshot(Base):
     head_sha: Mapped[str] = mapped_column(String(40))
     current: Mapped[bool] = mapped_column(Boolean, default=True)
     eligible: Mapped[bool] = mapped_column(Boolean, default=False)
+    lifecycle: Mapped[str | None] = mapped_column(String(12))
 
 
 class Delivery(Base):

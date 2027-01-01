@@ -17,11 +17,13 @@ from dockproof.ci import CIResult, simulated_ci
 from dockproof.config import get_settings
 from dockproof.database import SessionFactory
 from dockproof.models import utcnow
-from dockproof.release_models import Environment, ReleaseJob, ReviewSnapshot
+from dockproof.release_models import Deployment, Environment, ReleaseJob, ReviewSnapshot
 from dockproof.release_providers import (
     Observation,
     ProviderFailure,
+    ProviderPending,
     Providers,
+    Revision,
     render_image_matches,
     validate_artifact,
 )
@@ -168,6 +170,10 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
             == "preview_busy"
         )
 
+        slot = client.get(f"{API}/reviews/{update}/release").json()["preview_slot"]
+        assert slot["busy"] and slot["owner_review_id"] == baseline
+        assert client.get(f"{API}/reviews/invalid/release").status_code == 404
+
         # Bad signatures fail before parsing. Valid redeliveries enqueue one job.
         body = json.dumps(
             {"action": "synchronize", "number": 123, "repository": {"id": 1}}
@@ -227,7 +233,7 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
 
             async def revision(self, _project, number):
                 assert number == 123
-                return SimpleNamespace(
+                return Revision(
                     base="a" * 40,
                     head="b" * 40,
                     open=True,
@@ -296,9 +302,21 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
             assert rejected.status_code == status, rejected.text
             assert rejected.json()["detail"]["code"] == code
         monkeypatch.setattr(Providers, "ci", original_ci)
+        original_probe = Providers.probe
+
+        async def unhealthy_preview(self, target, sha):
+            return target.name != "preview"
+
+        monkeypatch.setattr(Providers, "probe", unhealthy_preview)
+        rejected = post(approval_url, {**assertions, "digest": digest})
+        assert rejected.json()["detail"]["code"] == "preview_unverified"
+        monkeypatch.setattr(Providers, "probe", original_probe)
         approved = post(approval_url, {**assertions, "digest": digest})
         assert approved.status_code == 201, approved.text
         promote_url = f"/approvals/{approved.json()['id']}/promote"
+        monkeypatch.setattr(Providers, "probe", unhealthy_preview)
+        assert post(promote_url, key="unhealthy").json()["detail"]["code"] == "preview_unverified"
+        monkeypatch.setattr(Providers, "probe", original_probe)
         monkeypatch.setattr(Providers, "ci", failed_ci)
         blocked = post(promote_url, key="ci-failed")
         assert blocked.json()["detail"]["code"] == "required_ci_failed"
@@ -311,6 +329,13 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
         assert abandoned["error"]["code"] == "required_ci_failed"
         assert env("staging")["live"] is None
         monkeypatch.setattr(Providers, "ci", original_ci)
+        queued = post(promote_url, key="recheck-preview-at-worker")
+        assert queued.status_code == 202, queued.text
+        monkeypatch.setattr(Providers, "probe", unhealthy_preview)
+        client.portal.call(drain)
+        assert operation(queued.json()["deployment_id"])["error"]["code"] == "preview_unverified"
+        assert env("staging")["live"] is None
+        monkeypatch.setattr(Providers, "probe", original_probe)
         promotion = post(promote_url, key="baseline-promote")
         assert promotion.status_code == 202, promotion.text
         live = promotion.json()["deployment_id"]
@@ -323,7 +348,9 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
         assert operation(first)["status"] == "expired"
         assert env("preview")["live"]["action"] == "cleanup"
         assert env("preview")["owner_review_id"] is None
-        assert post(f"/approvals/{approved.json()['id']}/promote", key="expired").status_code == 409
+        assert post(promote_url, key="expired").json() == {"deployment_id": live}
+        expired = post(approval_url, {**assertions, "digest": digest})
+        assert expired.json()["detail"]["code"] == "preview_expired"
 
         def queue_promotion(id, revisions, key, run=True):
             queued = post(f"/reviews/{id}/preview", revisions, key + "-preview")
@@ -344,8 +371,35 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
         candidate = queue_promotion(update, update_assertions, "update")
         assert operation(candidate)["status"] == "succeeded"
         assert env("staging")["previous_live_id"] == live
+        candidate_approval = client.get(f"{API}/reviews/{update}/release").json()["approval"]["id"]
+        repeat = post(f"/approvals/{candidate_approval}/promote", key="duplicate-new-key")
+        assert repeat.json() == {"deployment_id": candidate}
+        client.portal.call(drain)
+        assert env("staging")["previous_live_id"] == live
         client.portal.call(expire)
         client.portal.call(drain)
+
+        class PendingBuild(Providers):
+            async def build_digest(self, project, operation):
+                raise ProviderPending("build_running")
+
+        attempt = post(f"/reviews/{update}/preview", update_assertions, "timeout-preview")
+        attempt_id = attempt.json()["deployment_id"]
+        pending_builder = PendingBuild(settings, None)
+        client.portal.call(drain, pending_builder)
+        assert operation(attempt_id)["status"] == "building"
+
+        async def expire_build():
+            async with SessionFactory() as db, db.begin():
+                row = await db.get(Deployment, attempt_id)
+                row.deadline = utcnow() - timedelta(seconds=1)
+
+        client.portal.call(expire_build)
+        client.portal.call(drain, pending_builder)
+        assert operation(attempt_id)["status"] == "failed"
+        assert operation(attempt_id)["error"]["code"] == "release_deadline_elapsed"
+        assert env("preview")["owner_review_id"] is None
+
         bad, bad_assertions = make_review("staging-failure")
         failed = queue_promotion(bad, bad_assertions, "failure")
         assert operation(failed)["status"] == "failed"
@@ -401,3 +455,23 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
         client.portal.call(restart_worker)
         assert operation(stale_id)["status"] == "superseded"
         assert operation(stale_id)["provider_status"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("health", "version", "expected"), [
+    ({"ok": True}, {"revision": "a" * 40}, True),
+    ({"ok": False}, {"revision": "a" * 40}, False),
+    ({"ok": 1}, {"revision": "a" * 40}, False),
+    ([], {"revision": "a" * 40}, False),
+    ({"ok": True}, [], False),
+    ({"ok": True}, {"revision": "b" * 40}, False),
+])
+async def test_public_probe_requires_explicit_health_and_an_exact_revision(health, version, expected):
+    def handle(request):
+        data = health if request.url.path == "/healthz" else version
+        return httpx.Response(200, json=data)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        settings = get_settings().model_copy(update={"release_provider": "render"})
+        provider = Providers(settings, client)
+        assert await provider.probe(SimpleNamespace(url="https://demo.invalid"), "a" * 40) is expected

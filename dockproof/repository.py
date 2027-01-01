@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -79,17 +79,25 @@ async def get_review(session: AsyncSession, review_id: str) -> ReviewSession | N
 
 
 async def list_reviews(
-    session: AsyncSession, *, limit: int = 50, offset: int = 0
+    session: AsyncSession, *, limit: int = 50, offset: int = 0, search: str = ""
 ) -> tuple[list[ReviewSession], int]:
-    statement = (
-        select(ReviewSession)
-        .options(*review_load_options())
-        .order_by(ReviewSession.created_at.desc())
-        .limit(limit)
-        .offset(offset)
-    )
-    items = list((await session.scalars(statement)).all())
-    total = int((await session.scalar(select(func.count(ReviewSession.id)))) or 0)
+    statement = select(ReviewSession)
+    if search:
+        term = search.removeprefix("#")
+        statement = statement.join(PullRequest).where(or_(
+            PullRequest.repository.icontains(term, autoescape=True),
+            PullRequest.title.icontains(term, autoescape=True),
+            PullRequest.head_sha.icontains(term, autoescape=True),
+            cast(PullRequest.number, String) == term,
+            ReviewSession.id == term,
+        ))
+    count = select(func.count()).select_from(statement.subquery())
+    items = list((await session.scalars(
+        statement.options(*review_load_options())
+        .order_by(ReviewSession.created_at.desc(), ReviewSession.id.desc())
+        .limit(limit).offset(offset)
+    )).all())
+    total = int((await session.scalar(count)) or 0)
     return items, total
 
 

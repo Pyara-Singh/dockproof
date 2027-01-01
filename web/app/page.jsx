@@ -1,12 +1,12 @@
 "use client";
 import { Activity, AlertTriangle, ArrowUpRight, Check, ChevronRight, FlaskConical, GitPullRequest, LoaderCircle, Menu, Play, RefreshCw, Search, ShieldCheck, Sparkles, X } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { API_URL, api } from "@/lib/api";
 import { DemoReleases, PublicDemo, ReviewRelease, SignIn, useDashboardSession } from "./releases/release-panel";
 import SystemStatus from "./system-status";
 
-const pendingReviewKey = "dockproof:pending-review";
+const reviewPageSize = 20;
 const scenarioLabels = {
     "secure-fix": "Verified fix",
     "incomplete-fix": "Incomplete fix",
@@ -48,66 +48,92 @@ export default function Dashboard() {
     const { config, session, refresh: refreshSession } = useDashboardSession();
     const [reviews, setReviews] = useState([]);
     const [selectedId, setSelectedId] = useState(null);
-    const [requestedReviewId, setRequestedReviewId] = useState(null);
+    const [directReview, setDirectReview] = useState(null);
+    const [missing, setMissing] = useState(null);
+    const [routeReady, setRouteReady] = useState(false);
+    const [query, setQuery] = useState("");
+    const [search, setSearch] = useState("");
+    const [offset, setOffset] = useState(0);
+    const [total, setTotal] = useState(0);
     const [loading, setLoading] = useState(true);
     const [creating, setCreating] = useState(false);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
     const [scenarioOpen, setScenarioOpen] = useState(false);
     const [mobileNav, setMobileNav] = useState(false);
-    const selected = useMemo(() => reviews.find((review) => review.id === selectedId) ?? reviews[0] ?? null, [reviews, selectedId]);
+    const canRead = Boolean(config && (!config.hosted || session));
+    const selected = !canRead || !routeReady ? null : selectedId
+        ? (directReview?.id === selectedId ? directReview : null)
+        : reviews[0] ?? null;
     const loadReviews = useCallback(async () => {
+        if (!canRead) return;
         try {
-            const data = await api.listReviews();
+            const data = await api.listReviews({ q: search, offset, limit: reviewPageSize });
             setReviews(data.items);
-            setSelectedId((current) => current ?? data.items[0]?.id ?? null);
+            setTotal(data.total);
             setError("");
-        }
-        catch (requestError) {
-            setError(requestError.status === 401 ? "" : requestError.message);
-        }
-        finally {
+        } catch (requestError) {
+            if (requestError.status !== 401) setError(requestError.message);
+        } finally {
             setLoading(false);
         }
-    }, []);
+    }, [canRead, search, offset]);
     useEffect(() => {
-        if (config?.hosted && !session) {
+        if (!canRead) {
             setReviews([]);
+            setDirectReview(null);
             return;
         }
         void loadReviews();
         if (!config?.enabled || !session) return;
         const timer = setInterval(() => { if (!document.hidden) void loadReviews(); }, 15000);
         return () => clearInterval(timer);
-    }, [loadReviews, config?.enabled, config?.hosted, session]);
+    }, [loadReviews, canRead, config?.enabled, session]);
     useEffect(() => {
-        const review = new URLSearchParams(window.location.search).get("review");
-        let previousReview = null;
-        try {
-            previousReview = sessionStorage.getItem(pendingReviewKey);
-        } catch {
-            // Review links still work with browser storage disabled.
-        }
-        setRequestedReviewId(review || previousReview);
+        const sync = () => {
+            setSelectedId(new URLSearchParams(window.location.search).get("review"));
+            setRouteReady(true);
+        };
+        sync();
+        window.addEventListener("popstate", sync);
+        return () => window.removeEventListener("popstate", sync);
     }, []);
     useEffect(() => {
-        if (requestedReviewId && reviews.some((review) => review.id === requestedReviewId)) {
-            setSelectedId(requestedReviewId);
-            setRequestedReviewId(null);
+        const timer = setTimeout(() => {
+            setSearch(query.trim());
+            setOffset(0);
+        }, 250);
+        return () => clearTimeout(timer);
+    }, [query]);
+    useEffect(() => {
+        if (!canRead || !selectedId) return;
+        let stale = false;
+        const load = async () => {
             try {
-                sessionStorage.removeItem(pendingReviewKey);
-            } catch {
-                // The review is already selected.
+                const review = await api.getReview(selectedId);
+                if (!stale) {
+                    setDirectReview(review);
+                    setMissing(null);
+                }
+            } catch (reason) {
+                if (!stale && reason.status === 404) setMissing(selectedId);
+                else if (!stale && reason.status !== 401) setError(reason.message);
             }
-        }
-    }, [requestedReviewId, reviews]);
-    function rememberReview() {
-        if (!requestedReviewId) return;
-        try {
-            sessionStorage.setItem(pendingReviewKey, requestedReviewId);
-        } catch {
-            // Sign-in remains available with browser storage disabled.
-        }
+        };
+        void load();
+        const timer = setInterval(() => { if (!document.hidden) void load(); }, 15000);
+        return () => { stale = true; clearInterval(timer); };
+    }, [canRead, selectedId]);
+    function selectReview(id) {
+        const query = id ? `?review=${encodeURIComponent(id)}` : "/";
+        window.history.pushState(null, "", query);
+        setSelectedId(id);
+        setMissing(null);
+        setMobileNav(false);
+    }
+    function updateReview(review) {
+        setReviews((items) => items.map((item) => item.id === review.id ? review : item));
+        setDirectReview((item) => item?.id === review.id ? review : item);
     }
     useEffect(() => {
         if (!selected || !["queued", "running"].includes(selected.status))
@@ -115,7 +141,7 @@ export default function Dashboard() {
         const source = new EventSource(`${API_URL}/reviews/${selected.id}/events`);
         source.addEventListener("review", (event) => {
             const next = JSON.parse(event.data);
-            setReviews((current) => [next, ...current.filter((item) => item.id !== next.id)]);
+            updateReview(next);
         });
         source.onerror = () => { source.close(); void loadReviews(); };
         return () => source.close();
@@ -126,7 +152,8 @@ export default function Dashboard() {
         try {
             const review = await api.createDemo(scenario);
             setReviews((current) => [review, ...current]);
-            setSelectedId(review.id);
+            selectReview(review.id);
+            setDirectReview(review);
             setError("");
         }
         catch (requestError) {
@@ -141,7 +168,7 @@ export default function Dashboard() {
             return;
         try {
             const next = await api.decide(selected.id, decision);
-            setReviews((current) => current.map((item) => item.id === next.id ? next : item));
+            updateReview(next);
         }
         catch (requestError) {
             setError(requestError instanceof Error ? requestError.message : "Decision failed");
@@ -152,7 +179,7 @@ export default function Dashboard() {
             return;
         try {
             const next = await api.rerun(selected.id);
-            setReviews((current) => current.map((item) => item.id === next.id ? next : item));
+            updateReview(next);
             if (next.managed) setNotice("GitHub refresh queued. New revisions appear in the review queue.");
         }
         catch (requestError) {
@@ -176,14 +203,22 @@ export default function Dashboard() {
         </nav>
 
         <div className="sidebar-section">
-          <div className="section-label"><span>Recent reviews</span><Search aria-hidden/></div>
+          <div className="section-label"><span>Reviews</span><Search aria-hidden/></div>
+          {canRead && <input className="review-search" aria-label="Search reviews"
+            placeholder="Search PRs, repos, or commits" value={query} maxLength={150}
+            onChange={(event) => setQuery(event.target.value)} />}
           <div className="review-list">
-            {reviews.map((review) => (<button className={`review-item ${selected?.id === review.id ? "active" : ""}`} key={review.id} onClick={() => { setSelectedId(review.id); setMobileNav(false); }} type="button">
+            {reviews.map((review) => (<button className={`review-item ${selected?.id === review.id ? "active" : ""}`} key={review.id} onClick={() => selectReview(review.id)} type="button">
                 <span className={`review-dot ${review.status}`}/>
                 <span><strong>{review.pull_request.repository}</strong><small>PR #{review.pull_request.number} · {review.pull_request.head_sha?.slice(0, 7)}</small></span>
                 <ChevronRight aria-hidden/>
               </button>))}
           </div>
+          {canRead && total > reviewPageSize && <nav className="review-pagination" aria-label="Review pages">
+            <button type="button" disabled={offset === 0} onClick={() => setOffset(offset - reviewPageSize)}>Previous</button>
+            <span>{offset + 1}–{Math.min(offset + reviewPageSize, total)} of {total}</span>
+            <button type="button" disabled={offset + reviewPageSize >= total} onClick={() => setOffset(offset + reviewPageSize)}>Next</button>
+          </nav>}
         </div>
 
         <SystemStatus />
@@ -212,13 +247,22 @@ export default function Dashboard() {
         {error && <div className="error-banner"><AlertTriangle /> {error}<button onClick={() => setError("")}><X /></button></div>}
         {notice && <div className="release-panel" role="status">{notice} <button onClick={() => setNotice("")} aria-label="Dismiss notice"><X /></button></div>}
 
-        {config?.enabled && !session && <SignIn config={config} onSignIn={refreshSession} onGitHubSignIn={rememberReview} />}
+        {config?.enabled && !session && <SignIn config={config} onSignIn={refreshSession} returnTo={selectedId ? `/?review=${encodeURIComponent(selectedId)}` : "/"} />}
         {config?.fake && session && <DemoReleases projectId={config.project_id} onReview={async (id) => {
-            setRequestedReviewId(null);
+            selectReview(id);
             await loadReviews();
-            setSelectedId(id);
         }} />}
-        {config?.hosted && !session ? <PublicDemo /> : loading ? (<div className="loading-screen"><LoaderCircle className="spin"/><span>Loading evidence console…</span></div>) : !selected ? (<EmptyState onRun={(scenario) => void runDemo(scenario)}/>) : (<main className="review-workspace">
+        {config?.hosted && !session ? <PublicDemo /> : missing !== null && missing === selectedId ? (
+          <section className="release-panel"><h2>Review not found</h2><p>This link does not match a review in this workspace.</p>
+            <button className="secondary-button" onClick={() => selectReview(null)}>Back to review queue</button>
+          </section>
+        ) : !routeReady || loading || (selectedId && !selected && !error) ? (
+          <div className="loading-screen"><LoaderCircle className="spin"/><span>Loading review…</span></div>
+        ) : !selected ? (
+          search ? <p className="utility-empty">No reviews match your search.</p> :
+            config?.enabled ? <p className="utility-empty">No release reviews yet.</p> :
+              <EmptyState onRun={(scenario) => void runDemo(scenario)}/>
+        ) : (<main className="review-workspace">
             <section className="review-hero">
               <div className="hero-main">
                 <div className="hero-kicker">

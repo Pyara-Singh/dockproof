@@ -9,6 +9,6 @@ export default function ReleasesPage() {
     <Link href="/">Back to review queue</Link>
     {!config ? <p>Loading release settings…</p> : !config.enabled ? <p>Releases are disabled.</p>
       : session ? <Environments config={config} session={session} />
-        : <SignIn config={config} onSignIn={refresh} />}
+        : <SignIn config={config} onSignIn={refresh} returnTo="/releases" />}
   </main>;
 }

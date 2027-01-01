@@ -7,7 +7,7 @@ from datetime import UTC, timedelta
 import httpx
 import structlog
 from fastapi import HTTPException
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, case, or_, select, update
 
 from dockproof.database import SessionFactory
 from dockproof.github import pull_request_from_webhook
@@ -105,6 +105,7 @@ class ReleaseWorker:
             select(ReleaseJob.id)
             .where(available)
             .order_by(
+                case((ReleaseJob.kind == "verify", 0), else_=1),
                 ReleaseJob.run_after,
                 ReleaseJob.id,
             )
@@ -178,6 +179,8 @@ class ReleaseWorker:
         try:
             if job.kind == "review":
                 await self.refresh_review(job.reference)
+            elif job.kind == "verify":
+                await self.verify_preview(job.reference)
             else:
                 await self.deploy(job.reference)
         except ProviderPending as exc:
@@ -196,9 +199,14 @@ class ReleaseWorker:
                 if pending and current.attempts >= 12:
                     failed, pending = pending, None
                 delivery.status = "retrying" if pending else "failed" if failed else "processed"
+            elif job.kind == "verify" and pending:
+                failed, pending = "preview_verification_unavailable", None
             elif pending:
                 operation = await db.get(Deployment, job.reference)
-                if not future(operation.deadline) or pending not in {
+                if not future(operation.deadline) and not operation.deploy_submitted_at:
+                    failed, pending = "release_deadline_elapsed", None
+                    await self.complete_operation(db, operation, "failed", error=failed)
+                elif not future(operation.deadline) or pending not in {
                     "build_running",
                     "render_deploy_pending",
                     "service_probe_pending",
@@ -208,12 +216,29 @@ class ReleaseWorker:
                         record(db, operation, "reconciling", reason=pending)
                     operation.status = "reconciling"
                     operation.error = pending
-            current.error = (pending or failed or "")[:300] or None
+            current.error = (
+                "preview_verified" if job.kind == "verify" and not (pending or failed)
+                else (pending or failed or "")[:300] or None
+            )
             current.state = "queued" if pending else "failed" if failed else "done"
             current.lease_owner = current.lease_until = None
             if pending:
                 delay = 0 if self.providers.fake else min(60, 2 ** min(6, current.attempts))
                 current.run_after = utcnow() + timedelta(seconds=delay)
+
+    async def verify_preview(self, preview_id):
+        async with SessionFactory() as db:
+            operation = await db.get(Deployment, preview_id)
+            project = await db.get(Project, operation.project_id)
+            env = await db.get(Environment, (project.id, "preview"))
+            if env.live_id != operation.id or env.active_id or not future(env.expires_at):
+                raise ProviderFailure("preview_unverified")
+        try:
+            verified = await self.providers.verify_live_preview(project, env, operation)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise ProviderPending("preview_verification_unavailable") from exc
+        if not verified:
+            raise ProviderFailure("preview_unverified")
 
     async def refresh_review(self, delivery_id):
         async with SessionFactory() as db:
@@ -231,13 +256,6 @@ class ReleaseWorker:
                         select(ReviewSnapshot).where(
                             ReviewSnapshot.project_id == project.id,
                             ReviewSnapshot.number == delivery.number,
-                            or_(
-                                ReviewSnapshot.current,
-                                and_(
-                                    ReviewSnapshot.base_sha == revision.base,
-                                    ReviewSnapshot.head_sha == revision.head,
-                                ),
-                            ),
                         )
                     )
                 ).all()
@@ -251,6 +269,7 @@ class ReleaseWorker:
                 if snapshot.current and (not current or not revision.eligible):
                     await self.invalidate_preview(db, snapshot.review_id)
                 snapshot.current = current
+                snapshot.lifecycle = revision.lifecycle
                 if current:
                     snapshot.eligible = revision.eligible
                     match = snapshot
@@ -277,6 +296,7 @@ class ReleaseWorker:
                     base_sha=revision.base,
                     head_sha=revision.head,
                     eligible=revision.eligible,
+                    lifecycle=revision.lifecycle,
                 )
                 db.add(match)
             review = await db.get(ReviewSession, match.review_id)
@@ -346,6 +366,8 @@ class ReleaseWorker:
         if env.active_id != operation.id:
             return
         try:
+            if not future(operation.deadline) and not operation.deploy_submitted_at:
+                raise ProviderFailure("release_deadline_elapsed")
             if operation.provider_id:
                 await self.observe_deploy(project, env, operation)
             elif operation.deploy_submitted_at:
@@ -401,6 +423,13 @@ class ReleaseWorker:
         if ci and ci.state == "unavailable":
             raise ProviderPending("github_ci_unavailable")
         await self.validate_source(operation, project)
+        if operation.action == "promote":
+            async with SessionFactory() as db:
+                approval = await db.get(ReleaseApproval, operation.approval_id)
+            try:
+                await self.verify_preview(approval.preview_id)
+            except ProviderFailure as exc:
+                raise HTTPException(409, detail={"code": str(exc)}) from exc
         if operation.action == "restore" and not self.providers.fake:
             await self.providers.verify_registry(project.image, operation.digest)
         async with SessionFactory() as db, db.begin():
@@ -414,6 +443,8 @@ class ReleaseWorker:
                 snapshot = await promotion_gate(db, approval)
                 require_ci(ci, snapshot.head_sha, fake=self.providers.fake)
                 record(db, latest, "required_ci_verified", ci=ci.read())
+                record(db, latest, "live_preview_verified", preview_id=approval.preview_id,
+                       digest=approval.digest, revision=approval.head_sha)
             if operation.action == "preview":
                 check_snapshot(await db.get(ReviewSnapshot, operation.review_id))
                 if target.expires_at and not future(target.expires_at):
@@ -441,10 +472,18 @@ class ReleaseWorker:
         if state.status != "live":
             raise ProviderPending("render_status_unknown")
         if state.digest != operation.digest:
+            if operation.action == "preview" and not future(operation.deadline):
+                raise ProviderFailure("preview_digest_mismatch")
             raise ProviderPending("render_digest_mismatch")
         if operation.status not in {"verifying", "reconciling"}:
             await self.set_operation(operation.id, "verifying")
-        if not await self.providers.probe(env, operation.head_sha):
+        try:
+            healthy = await self.providers.probe(env, operation.head_sha)
+        except httpx.HTTPError:
+            healthy = False
+        if not healthy:
+            if operation.action == "preview" and not future(operation.deadline):
+                raise ProviderFailure("preview_verification_deadline_elapsed")
             raise ProviderPending("service_probe_pending")
         changed = False
         try:
@@ -479,24 +518,31 @@ class ReleaseWorker:
         async with SessionFactory() as db, db.begin():
             await self.locked(db)
             operation = await db.get(Deployment, deployment_id)
-            env = await db.get(Environment, (operation.project_id, operation.environment))
-            operation.status, operation.error = status, error
-            operation.fallback_verified = fallback
-            if changed:
-                record(db, operation, "revision_changed_after_submission")
-            record(db, operation, status, error=error, fallback_verified=fallback)
-            env.active_id = None
-            if status in {"ready", "succeeded"}:
-                if env.name == "staging":
-                    env.previous_id = env.live_id
-                env.live_id = operation.id
-                if status == "ready":
-                    expires = utcnow() + timedelta(minutes=self.settings.preview_ttl_minutes)
-                    env.expires_at = utcnow() if changed or env.expires_at else expires
-                if operation.action == "cleanup":
-                    env.owner_id = env.expires_at = None
-            elif operation.action == "preview":
-                if operation.provider_id:
-                    env.expires_at = utcnow()
-                elif not env.expires_at:
-                    env.owner_id = None
+            await self.complete_operation(
+                db, operation, status, error=error, fallback=fallback, changed=changed,
+            )
+
+    async def complete_operation(self, db, operation, status, *, error=None, fallback=None, changed=False):
+        env = await db.get(Environment, (operation.project_id, operation.environment))
+        operation.status, operation.error = status, error
+        operation.fallback_verified = fallback
+        if changed:
+            record(db, operation, "revision_changed_after_submission")
+        record(db, operation, status, error=error, fallback_verified=fallback)
+        env.active_id = None
+        if status in {"ready", "succeeded"}:
+            if env.name == "staging" and env.live_id:
+                prior = await db.get(Deployment, env.live_id)
+                if prior and prior.digest != operation.digest:
+                    env.previous_id = prior.id
+            env.live_id = operation.id
+            if status == "ready":
+                expires = utcnow() + timedelta(minutes=self.settings.preview_ttl_minutes)
+                env.expires_at = utcnow() if changed or env.expires_at else expires
+            if operation.action == "cleanup":
+                env.owner_id = env.expires_at = None
+        elif operation.action == "preview":
+            if operation.provider_id:
+                env.expires_at = utcnow()
+            elif not env.expires_at:
+                env.owner_id = None

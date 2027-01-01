@@ -1,5 +1,6 @@
 """Network adapters for exact GitHub builds and image-backed Render deploys."""
 
+import asyncio
 import hashlib
 import io
 import json
@@ -42,6 +43,14 @@ class Revision:
     eligible: bool
     payload: dict
 
+    @property
+    def lifecycle(self) -> str:
+        if self.payload.get("merged"):
+            return "merged"
+        if not self.open:
+            return "closed"
+        return "draft" if self.payload.get("draft") else "open"
+
 
 @dataclass(frozen=True)
 class Observation:
@@ -50,10 +59,10 @@ class Observation:
 
 
 def same_revision(left: Revision, right: Revision) -> bool:
-    return (left.base, left.head, left.open, left.eligible) == (
+    return (left.base, left.head, left.lifecycle, left.eligible) == (
         right.base,
         right.head,
-        right.open,
+        right.lifecycle,
         right.eligible,
     )
 
@@ -262,12 +271,28 @@ class Providers:
     async def probe(self, env, expected: str) -> bool:
         if self.fake:
             return True
-        health = await self.client.get(env.url + "/healthz", timeout=5)
-        version = await self.client.get(env.url + "/version", timeout=5)
+        health, version = await asyncio.gather(
+            self.client.get(env.url + "/healthz", timeout=5),
+            self.client.get(env.url + "/version", timeout=5),
+        )
+        if health.status_code != 200 or version.status_code != 200:
+            return False
+        try:
+            readiness, revision = health.json(), version.json()
+        except ValueError:
+            return False
         return (
-            health.status_code == 200
-            and version.status_code == 200
-            and (version.json().get("revision") == expected)
+            isinstance(readiness, dict) and readiness.get("ok") is True
+            and isinstance(revision, dict) and revision.get("revision") == expected
+        )
+
+    async def verify_live_preview(self, project, env, operation) -> bool:
+        if not self.fake and not operation.provider_id:
+            return False
+        state = await self.observe(project, env, operation)
+        return (
+            state.status == "live" and state.digest == operation.digest
+            and await self.probe(env, operation.head_sha)
         )
 
 

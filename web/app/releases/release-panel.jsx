@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, request } from "@/lib/api";
+import { api, request, sessionExpiredEvent } from "@/lib/api";
 
 const activeStates = new Set(["queued", "building", "validating", "deploying", "verifying", "reconciling"]);
 
@@ -16,6 +16,8 @@ const labels = {
   required_ci_ambiguous: "More than one GitHub check uses a required name.",
   required_ci_unconfigured: "An operator needs to configure required CI.",
   github_ci_unavailable: "GitHub CI could not be verified. Try again.",
+  preview_verification_unavailable: "The worker could not verify the live preview. Try again when it is online.",
+  digest_already_staged: "Staging is already serving this image digest.",
   preview_unverified: "The active preview could not be verified.",
   github_revision_unavailable: "GitHub could not confirm the current PR. Try again.",
   staging_busy: "Staging already has an operation in progress.",
@@ -29,6 +31,35 @@ function message(error) {
 
 function statusLabel(state) {
   return state?.replaceAll("_", " ") || "Unassigned";
+}
+
+export function releaseVerdict(release, reviewer = false) {
+  if (release.promotion_status === "succeeded") return ["Staging verified", "The staging deployment verified the approved revision."];
+  if (activeStates.has(release.promotion_status)) return ["Promoting", "Verifying staging against the approved digest."];
+  if (release.lifecycle === "closed") return ["PR closed", "Reopen the pull request to release a revision."];
+  if (release.lifecycle === "merged") return ["PR merged", "This pull request is part of the release history."];
+  if (release.lifecycle === "draft") return ["Draft PR", "Mark the pull request ready for review."];
+  if (!release.current) return ["Superseded revision", "Open the current revision from the review queue."];
+  if (!release.eligible) return ["Ineligible PR", "Use an allowed branch in the connected repository."];
+  if (release.ci?.state !== "passed") return [
+    release.ci?.state === "failed" ? "Blocked by CI" : "Waiting for required CI",
+    labels[release.ci?.state === "unavailable" ? "github_ci_unavailable" : `required_ci_${release.ci?.state}`] ||
+      "GitHub CI evidence is required for this commit.",
+  ];
+  const ready = release.preview_ready && Date.parse(release.expires_at) > Date.now();
+  if (!ready && activeStates.has(release.preview_status)) {
+    return ["Verifying preview", "DockProof is building or verifying this commit in Render."];
+  }
+  if (!ready && release.preview_slot?.busy && !release.reserved) {
+    return ["Preview slot occupied", "Wait for the shared preview to become available."];
+  }
+  if (!ready) return ["Preview required", release.reserved
+    ? "Wait for the preview to verify, or inspect the deployment below."
+    : "Deploy this commit to the shared preview."];
+  if (!release.approval) return ["Approval required", reviewer
+    ? "Open the verified preview and approve its exact image digest."
+    : "A release reviewer must approve the verified image digest."];
+  return ["Ready for staging", "Promote the approved image digest."];
 }
 
 /** @typedef {{id: string, status: string, head_sha: string, digest: ?string, url: string}} Deployment */
@@ -93,11 +124,11 @@ function useActions() {
   return { act, post, busy, error };
 }
 
-export function SignIn({ config, onSignIn, onGitHubSignIn }) {
+export function SignIn({ config, onSignIn, returnTo = "/" }) {
   const actions = useActions();
   return <section className="release-panel">
     <h2>Release dashboard</h2>
-    {config.oauth && <a className="secondary-button" href="/api/v1/auth/login" onClick={onGitHubSignIn}>Sign in with GitHub</a>}
+    {config.oauth && <a className="secondary-button" href={`/api/v1/auth/login?return_to=${encodeURIComponent(returnTo)}`}>Sign in with GitHub</a>}
     {config.fake && <button className="secondary-button" disabled={actions.busy} onClick={() => actions.act(async () => {
       await fetch("/api/v1/auth/local", { method: "POST" }).then((response) => {
         if (!response.ok) throw new Error("Local sign-in failed");
@@ -109,14 +140,26 @@ export function SignIn({ config, onSignIn, onGitHubSignIn }) {
 }
 
 export function PublicDemo() {
-  return <section className="release-panel">
-    <h2>Sample release</h2>
-    <dl>
-      <dt>PR #12</dt><dd>Reviewed · base test failed, head test passed</dd>
-      <dt>Preview</dt><dd>Ready · revision <code>29bb120</code></dd>
-      <dt>Staging</dt><dd>Verified · revision <code>29bb120</code></dd>
-    </dl>
-    <p>Synthetic data for the portfolio demo.</p>
+  const [step, setStep] = useState(0);
+  const states = [
+    ["Required CI passed", "GitHub Actions passed for the candidate commit.", "Deploy preview"],
+    ["Preview verified", "The preview serves commit 29bb120 from image digest sha256:82c1…7a04.", "Approve this digest"],
+    ["Digest approved", "The preview image is eligible for staging.", "Promote to staging"],
+    ["Staging verified", "Staging now serves commit 29bb120 from the approved image.", "Restore previous release"],
+    ["Previous release restored", "Staging is serving the baseline commit 71ead30 again.", "Restart demo"],
+  ];
+  const [title, description, action] = states[step];
+  return <section className="release-panel" aria-label="Interactive release demo">
+    <h2>Try a release</h2>
+    <p>Simulation. Your actions stay in this browser.</p>
+    <div className="release-verdict" role="status">
+      <strong>{title}</strong>
+      <p>{description}</p>
+    </div>
+    <div className="release-buttons">
+      <button className="secondary-button" onClick={() => setStep((step + 1) % states.length)}>{action}</button>
+      <a href="https://github.com/Pyara-Singh/dockproof/blob/main/docs/hosted-demo-evidence.md">View hosted release evidence</a>
+    </div>
   </section>;
 }
 
@@ -156,8 +199,21 @@ function Operation({ operation }) {
     {operation.timeline?.length > 0 && <details>
       <summary>Deployment timeline</summary>
       <ol>{operation.timeline.map((event, index) => <li key={index}>
-        <time dateTime={event.at}>{new Date(event.at).toLocaleTimeString()}</time> {statusLabel(event.kind)}
+        <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>{" "}
+        <strong>{statusLabel(event.kind)}</strong> · {event.actor ? `GitHub user ${event.actor}` : "Release worker"}
         {event.detail.status && ` · ${statusLabel(event.detail.status)}`}
+        {(event.detail.reason || event.detail.error) && ` · ${statusLabel(event.detail.reason || event.detail.error)}`}
+        {event.detail.digest && <div>Image <code>{event.detail.digest}</code></div>}
+        {event.detail.preview_id && <div>Preview <code>{event.detail.preview_id}</code></div>}
+        {event.detail.fallback_verified === true && <div>Previous staging image verified</div>}
+        {event.detail.fallback_verified === false && <div>Previous staging image could not be verified</div>}
+        {event.detail.ci && <div>
+          CI {statusLabel(event.detail.ci.state)} · <code>{event.detail.ci.head_sha}</code>
+          <ul>{event.detail.ci.checks?.map((check) => <li key={check.name}>
+            {check.url ? <a href={check.url} target="_blank" rel="noreferrer">{check.name}</a> : check.name}
+            {" · "}{statusLabel(check.state)}
+          </li>)}</ul>
+        </div>}
       </li>)}</ol>
     </details>}
   </div>;
@@ -172,7 +228,7 @@ export function ReviewRelease({ review, session, refreshRevision }) {
   const promotion = useOperation();
   const actions = useActions();
   const refresh = useCallback(async () => {
-    const next = await request(`/reviews/${review.id}/release`);
+    const next = await api.getRelease(review.id);
     setRelease(next);
     setRefreshError("");
     return next;
@@ -193,6 +249,9 @@ export function ReviewRelease({ review, session, refreshRevision }) {
   useEffect(() => {
     if (release?.preview_id) void preview.inspect(release.preview_id);
   }, [release?.preview_id, release?.reserved, preview.inspect]);
+  useEffect(() => {
+    if (release?.promotion_id && !promotionId) void promotion.inspect(release.promotion_id);
+  }, [release?.promotion_id, promotionId, promotion.inspect]);
   if (!release) return <section className="release-panel">
     <h2>Release gate</h2>
     <p role="status">{refreshError || "Loading release evidence…"}</p>
@@ -209,24 +268,14 @@ export function ReviewRelease({ review, session, refreshRevision }) {
   const canApprove = ready && ci?.state === "passed" && !refreshError && session.reviewer;
   const promoted = Boolean(release.approval && promotion.operation?.approval_id === release.approval.id &&
     promotion.operation.status === "succeeded");
-  let verdict = ["Ready for staging", "Promote the approved image digest."];
-  if (promoted) verdict = ["Staging verified", "The staging deployment verified the approved revision."];
-  else if (activeStates.has(promotion.operation?.status)) verdict = ["Promoting", "Verifying staging against the approved digest."];
-  else if (!release.current) verdict = ["Superseded revision", "Select the current revision from the review queue."];
-  else if (!release.eligible) verdict = ["Ineligible PR", "Mark it ready for review and use an allowed branch in the connected repository."];
-  else if (refreshError) verdict = ["Evidence unavailable", "Retry when the release API is reachable."];
-  else if (ci?.state !== "passed") verdict = [
-    ci?.state === "failed" ? "Blocked by CI" : "Waiting for required CI",
-    labels[ci?.state === "unavailable" ? "github_ci_unavailable" : `required_ci_${ci?.state}`] ||
-      "GitHub CI evidence is required for this commit.",
-  ];
-  else if (activeStates.has(operation?.status)) verdict = ["Verifying preview", "DockProof is building or verifying this commit in Render."];
-  else if (!ready) verdict = ["Preview required", release.reserved
-    ? "Wait for the preview to verify, or inspect the deployment below."
-    : "Deploy this commit to the shared preview."];
-  else if (!approved) verdict = ["Approval required", session.reviewer
-    ? "Open the verified preview and approve its exact image digest."
-    : "A release reviewer must approve the verified image digest."];
+  const verdict = refreshError ? ["Evidence unavailable", "Retry when the release API is reachable."] :
+    releaseVerdict({
+      ...release,
+      approval: approved ? release.approval : null,
+      preview_ready: ready,
+      preview_status: operation?.status || release.preview_status,
+      promotion_status: promotion.operation?.status || release.promotion_status,
+    }, session.reviewer);
   return <section className="release-panel" aria-label="Release gate">
     <h2>Release gate</h2>
     <div className="release-verdict" role="status">
@@ -248,7 +297,7 @@ export function ReviewRelease({ review, session, refreshRevision }) {
     </ul>}
     <div className="release-buttons">
       {current && !release.reserved &&
-        <button className="secondary-button" disabled={actions.busy} onClick={() => actions.act(async () => {
+        <button className="secondary-button" disabled={actions.busy || release.preview_slot?.busy} onClick={() => actions.act(async () => {
           const result = await actions.post(`/reviews/${review.id}/preview`, assertions);
           await preview.inspect(result.deployment_id);
           await refresh();
@@ -256,6 +305,10 @@ export function ReviewRelease({ review, session, refreshRevision }) {
       {refreshRevision && <button className="secondary-button" onClick={refreshRevision}>Refresh PR from GitHub</button>}
       <Link href="/releases">View environments</Link>
     </div>
+    {release.preview_slot?.busy && !release.reserved && <p>
+      {release.preview_slot.owner_pr ? <>Preview reserved by <Link href={`/?review=${release.preview_slot.owner_review_id}`}>PR #{release.preview_slot.owner_pr}</Link></> : "Preview is being reset"}
+      {release.preview_slot.expires_at && <> · <Expiration date={release.preview_slot.expires_at} /></>}
+    </p>}
     <Operation operation={operation} />
     {canApprove && !approved && (approvalPrompt === operation.id ? <div className="release-operation">
       <p>Approve digest <code>{operation.digest}</code> for staging.</p>
@@ -274,7 +327,7 @@ export function ReviewRelease({ review, session, refreshRevision }) {
         setPromotionId(result.deployment_id);
         await promotion.inspect(result.deployment_id);
       })}>Promote to staging</button>}
-    {promotionId && <Operation operation={promotion.operation} />}
+    <Operation operation={promotion.operation} />
     {(actions.error || preview.error || promotion.error) && <p role="alert">{actions.error || preview.error || promotion.error}</p>}
   </section>;
 }
@@ -396,6 +449,24 @@ export function useDashboardSession() {
     setSession(identity);
     return identity;
   }, []);
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    const clear = () => setSession(null);
+    window.addEventListener(sessionExpiredEvent, clear);
+    void refresh();
+    return () => window.removeEventListener(sessionExpiredEvent, clear);
+  }, [refresh]);
+  useEffect(() => {
+    if (!session?.expires_at) return;
+    const expires = Date.parse(session.expires_at);
+    const expire = () => {
+      if (Date.now() >= expires) setSession(null);
+    };
+    const timeout = setTimeout(expire, Math.max(0, expires - Date.now()));
+    document.addEventListener("visibilitychange", expire);
+    return () => {
+      clearTimeout(timeout);
+      document.removeEventListener("visibilitychange", expire);
+    };
+  }, [session?.expires_at]);
   return { config, session, refresh };
 }

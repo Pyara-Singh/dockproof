@@ -1,9 +1,10 @@
 import hashlib
+import re
 import secrets
 from dataclasses import dataclass
 from datetime import timedelta
 from hmac import compare_digest
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from authlib.integrations.httpx_client import AsyncOAuth2Client
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -73,7 +74,15 @@ async def hosted_access(request: Request, db: AsyncSession = Depends(get_session
         await member(request, db)
 
 
-async def create_session(request: Request, db: AsyncSession, actor: int, login: str):
+def dashboard_return(value: str) -> str:
+    if value in {"/", "/repositories", "/releases"}:
+        return value
+    if re.fullmatch(r"/\?review=[A-Za-z0-9_-]{1,100}", value):
+        return value
+    return "/"
+
+
+async def create_session(request: Request, db: AsyncSession, actor: int, login: str, return_to: str = "/"):
     settings = request.app.state.settings
     token = secrets.token_urlsafe(32)
     db.add(
@@ -86,7 +95,7 @@ async def create_session(request: Request, db: AsyncSession, actor: int, login: 
         )
     )
     await db.commit()
-    response = RedirectResponse(settings.web_url.rstrip("/") + "/", status_code=303)
+    response = RedirectResponse(settings.web_url.rstrip("/") + dashboard_return(return_to), status_code=303)
     response.set_cookie(
         SESSION_COOKIE,
         token,
@@ -111,7 +120,7 @@ def oauth_client(settings) -> AsyncOAuth2Client:
 
 
 @router.get("/login")
-async def login(request: Request):
+async def login(request: Request, return_to: str = "/"):
     settings = request.app.state.settings
     if not settings.github_oauth_client_id or not settings.github_oauth_client_secret:
         raise HTTPException(503, detail={"code": "oauth_unconfigured"})
@@ -124,7 +133,7 @@ async def login(request: Request):
     response = RedirectResponse(url)
     response.set_cookie(
         SIGN_IN_COOKIE,
-        state + "." + verifier,
+        ".".join((state, verifier, quote(dashboard_return(return_to), safe=""))),
         max_age=600,
         httponly=True,
         secure=settings.app_mode == "hosted",
@@ -137,7 +146,8 @@ async def login(request: Request):
 async def callback(
     request: Request, state: str = "", code: str = "", db: AsyncSession = Depends(get_session)
 ):
-    expected, _, verifier = request.cookies.get(SIGN_IN_COOKIE, "").partition(".")
+    expected, _, sign_in = request.cookies.get(SIGN_IN_COOKIE, "").partition(".")
+    verifier, _, target = sign_in.partition(".")
     if not expected or not verifier or not code or not compare_digest(expected, state):
         raise HTTPException(400, detail={"code": "oauth_state_invalid"})
     settings = request.app.state.settings
@@ -163,7 +173,7 @@ async def callback(
         raise HTTPException(502, detail={"code": "oauth_exchange_failed"}) from None
     if actor not in settings.allowed_user_ids:
         raise HTTPException(403, detail={"code": "membership_required"})
-    return await create_session(request, db, actor, login_name)
+    return await create_session(request, db, actor, login_name, unquote(target))
 
 
 @router.post("/local")
@@ -181,6 +191,7 @@ async def session_info(request: Request, actor: Actor = Depends(member)):
         "login": actor.login,
         "reviewer": actor.reviewer,
         "csrf": request.state.dashboard_session.csrf,
+        "expires_at": request.state.dashboard_session.expires_at.replace(tzinfo=utcnow().tzinfo),
     }
 
 

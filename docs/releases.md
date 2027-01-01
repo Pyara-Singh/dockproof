@@ -46,9 +46,9 @@ The hosted setup uses the providers' entry-level plans. Check the active limits 
 
 ## Release policy and recovery
 
-- Staging requires an open eligible PR, successful required GitHub Actions checks for its exact head SHA, a verified preview, and an explicit approval of its digest. Pending, missing, skipped, or failed checks block approval and promotion. The worker rechecks CI before submitting to Render. The approval and submission events record the check run IDs.
+- Staging requires an open eligible PR, successful required GitHub Actions checks for its exact head SHA, a verified preview, and an explicit approval of its digest. Pending, missing, skipped, or failed checks block approval and promotion. The worker verifies the live preview again before approval and before staging submission with Render. Both probes require an explicit healthy response and matching commit. The approval and submission events record the check run IDs.
 - Approval data is immutable. Snapshot invalidation and preview expiration remove its eligibility. The worker checks the current GitHub revision immediately before mutation and records a timeline event if it moves after submission. Use **Refresh PR from GitHub** to pick up a base branch change that arrived without a PR webhook.
-- GitHub workflow dispatch and Render submission intent are persisted before their network calls. The worker correlates GitHub runs by deployment UUID and Render deploys by API trigger, submission window, and resolved digest. A lost response can leave a target in reconciliation. Inspect the provider logs and the operation timeline while the reservation remains held. Avoid submitting replacement deploys while the worker is reconciling.
+- GitHub workflow dispatch and Render submission intent are persisted before their network calls. The worker correlates GitHub runs by deployment UUID and Render deploys by API trigger, submission window, and resolved digest. A build that reaches its deadline before Render submission releases its preview reservation. If Render submission has already occurred and its outcome is uncertain, DockProof retains the reservation while it reconciles. Inspect the provider logs and the operation timeline while the reservation remains held. Avoid submitting replacement deploys while the worker is reconciling.
 - A successful operation requires Render's deploy ID and live status, an exact resolved digest, and matching app health and revision probes. The dashboard preserves the last verified deployment and displays it separately from the latest attempt. A failed staging operation reports whether the previous deployment was independently verified. Restore creates a new staging deployment from the retained digest.
 - Before a restore, the confirmation displays the destination revision and image digest. If staging or the available restore target changes while the confirmation is open, reopen it to review the updated values.
 - Preview readiness starts the TTL. An expired or invalid assignment retains the slot until the pinned placeholder passes verification. A definitive placeholder failure schedules a later cleanup attempt and keeps the slot unavailable meanwhile.
@@ -60,3 +60,11 @@ The hosted setup uses the providers' entry-level plans. Check the active limits 
 3. Push another commit and confirm the old preview approval cannot authorize it. Wait for placeholder verification before assigning the next preview.
 4. Open a demo PR with `FAIL_IN_STAGING = True` in `app.py`. The preview remains healthy. Attempt staging promotion after a good baseline, wait for Render to reach a terminal state, and verify the previous release at `/version`.
 5. Promote a second healthy version, then restore the previous release. Check the timeline and GitHub/Render logs. Record actual timing and results from your deployment.
+
+
+## Health and demo availability
+
+The API exposes `/api/v1/health` for process liveness, `/api/v1/ready` for database readiness,
+and `/api/v1/system/status` for API, database, and worker status. The public dashboard
+includes an interactive browser-only simulation. Live operations use the operator worker,
+including the fresh preview verification required for approval.

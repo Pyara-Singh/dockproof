@@ -379,3 +379,27 @@ svg { width: 1.05rem; height: 1.05rem; stroke-width: 1.8; }
 .release-panel [role="alert"] {
   color: #9b2922;
 }
+
+.review-search {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.45rem;
+  margin-bottom: 0.5rem;
+  background: transparent;
+  color: inherit;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+  font-size: 0.8rem;
+}
+
+.review-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+}
+
+.review-pagination button:disabled {
+  opacity: 0.5;
+}

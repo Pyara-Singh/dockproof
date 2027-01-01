@@ -107,3 +107,26 @@ def test_incomplete_fix_needs_work() -> None:
         review = client.get(f"/api/v1/reviews/{created.json()['id']}").json()
     assert review["overall_decision"] == "needs_work"
     assert any(task["status"] == "failed" for task in review["tasks"])
+
+
+def test_review_search_and_readiness():
+    with TestClient(app) as client:
+        assert client.get("/api/v1/ready").json() == {"status": "ready"}
+        created = client.post("/api/v1/reviews/demo", json={"scenario": "secure-fix"}).json()
+        result = client.get("/api/v1/reviews", params={"q": "#184", "limit": 1}).json()
+        assert result["total"] >= 1
+        assert len(result["items"]) == 1
+        assert result["items"][0]["pull_request"]["number"] == 184
+        assert client.get(f"/api/v1/reviews/{created['id']}").status_code == 200
+        assert client.get("/api/v1/reviews/does-not-exist").status_code == 404
+        assert client.get("/api/v1/reviews", params={"q": "No matching review"}).json()["total"] == 0
+
+
+def test_oauth_return_paths_stay_on_the_dashboard():
+    from dockproof.routes.auth import dashboard_return
+
+    review = "/?review=" + "a" * 36
+    for path in ("/", "/repositories", "/releases", review):
+        assert dashboard_return(path) == path
+    for path in ("//example.org", "/\\example.org", "https://example.org", "/api/v1"):
+        assert dashboard_return(path) == "/"

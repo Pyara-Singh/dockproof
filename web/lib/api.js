@@ -1,5 +1,6 @@
 export const API_URL = "/api/v1";
 let csrf;
+export const sessionExpiredEvent = "dockproof:session-expired";
 
 export async function request(path, options) {
     const response = await fetch(`${API_URL}${path}`, {
@@ -8,6 +9,10 @@ export async function request(path, options) {
         cache: "no-store",
     });
     if (!response.ok) {
+        if (response.status === 401 && path !== "/auth/session") {
+            csrf = undefined;
+            window.dispatchEvent(new Event(sessionExpiredEvent));
+        }
         const body = await response.json().catch(() => ({ detail: "Request failed" }));
         const code = typeof body.detail === "object" ? body.detail?.code : null;
         const error = new Error(code?.replaceAll("_", " ") ||
@@ -28,7 +33,10 @@ export const api = {
         return session;
     },
     logout: () => fetch(`${API_URL}/auth/logout`, { method: "POST", headers: { "X-CSRF-Token": csrf || "" } }),
-    listReviews: () => request("/reviews"),
+    listReviews: ({ q = "", offset = 0, limit = 50 } = {}) =>
+        request(`/reviews?${new URLSearchParams({ q, offset, limit })}`),
+    getReview: (id) => request(`/reviews/${encodeURIComponent(id)}`),
+    getRelease: (id) => request(`/reviews/${encodeURIComponent(id)}/release`),
     createDemo: (scenario) => request("/reviews/demo", { method: "POST", body: JSON.stringify({ scenario }) }),
     decide: (reviewId, decision, note = "") => request(`/reviews/${reviewId}/decision`, {
         method: "POST",

@@ -44,9 +44,10 @@ async def dispatch_review(
 async def reviews_index(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    q: str = Query(default="", max_length=150),
     session: AsyncSession = Depends(get_session),
 ) -> ReviewList:
-    items, total = await list_reviews(session, limit=limit, offset=offset)
+    items, total = await list_reviews(session, limit=limit, offset=offset, search=q.strip())
     return ReviewList(items=[ReviewRead.model_validate(item) for item in items], total=total)
 
 

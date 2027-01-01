@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC
 from time import monotonic
 from typing import Annotated, Literal
@@ -13,11 +14,14 @@ from dockproof.database import get_session
 from dockproof.demo import DEMO_DATA
 from dockproof.models import PullRequest, ReviewSession, ReviewStatus
 from dockproof.release_models import (
+    Delivery,
     Deployment,
     DeploymentEvent,
     Environment,
     ReleaseApproval,
+    ReleaseJob,
     ReviewSnapshot,
+    new_id,
 )
 from dockproof.release_providers import ProviderFailure, Providers
 from dockproof.releases import (
@@ -65,15 +69,17 @@ class RestoreAssertions(BaseModel):
 
 
 async def previous_release(db: AsyncSession, env: Environment) -> Deployment | None:
-    previous = await db.get(Deployment, env.previous_id) if env.previous_id else None
-    if (
-        previous
-        and previous.status == "succeeded"
-        and previous.digest
-        and previous.project_id == env.project_id
-        and previous.environment == env.name
-    ):
-        return previous
+    live = await db.get(Deployment, env.live_id) if env.live_id else None
+    candidate_id = env.previous_id
+    seen = set()
+    while live and candidate_id and candidate_id not in seen:
+        seen.add(candidate_id)
+        previous = await db.get(Deployment, candidate_id)
+        if not previous or previous.project_id != env.project_id or previous.environment != env.name:
+            break
+        if previous.status == "succeeded" and previous.digest and previous.digest != live.digest:
+            return previous
+        candidate_id = previous.previous_id
     return None
 
 
@@ -137,6 +143,47 @@ async def live_evidence(settings, project, snapshot, *, verify_revision=False) -
         if verify_revision and not provider.fake:
             await matches_github(provider, project, snapshot)
         return await provider.ci(project, snapshot.head_sha)
+
+
+async def verify_preview(request, db, project, operation):
+    settings = request.app.state.settings
+    if is_fake(settings):
+        env = await db.get(Environment, (project.id, "preview"))
+        async with httpx.AsyncClient(timeout=8) as client:
+            if not await Providers(settings, client).verify_live_preview(project, env, operation):
+                raise conflict("preview_unverified")
+        return
+    if not worker_is_online(project.worker_seen):
+        raise HTTPException(503, detail={"code": "preview_verification_unavailable"})
+    # The worker holds the Render credential. Approval handlers never need it.
+    job_id = new_id()
+    db.add(ReleaseJob(
+        id=job_id, project_id=project.id, kind="verify", reference=operation.id,
+        dedupe_key=f"verify:{job_id}",
+    ))
+    await db.commit()
+    end = monotonic() + 18
+    while monotonic() < end:
+        job = await db.get(ReleaseJob, job_id, populate_existing=True)
+        if job.state == "done" and job.error == "preview_verified":
+            return
+        if job.state == "failed" and job.error == "preview_unverified":
+            raise conflict("preview_unverified")
+        if job.state in {"failed", "done"}:
+            break
+        await db.rollback()
+        await asyncio.sleep(0.4)
+    raise HTTPException(503, detail={"code": "preview_verification_unavailable"})
+
+
+async def existing_promotion(db, approval_id):
+    return await db.scalar(
+        select(Deployment).where(
+            Deployment.approval_id == approval_id,
+            Deployment.action == "promote",
+            Deployment.status.not_in(("failed", "superseded")),
+        ).order_by(Deployment.created_at.asc(), Deployment.id.asc()).limit(1)
+    )
 
 
 async def displayed_ci(request, project, snapshot):
@@ -219,7 +266,19 @@ async def environments(project_id: str, db: Database, actor: Member):
 async def review_release(review_id: str, request: Request, db: Database, actor: Member):
     snapshot = await db.get(ReviewSnapshot, review_id)
     if not snapshot:
+        if not await db.get(ReviewSession, review_id):
+            raise HTTPException(404, detail={"code": "review_not_found"})
         return {"current": False, "eligible": False, "legacy": True}
+    lifecycle = snapshot.lifecycle
+    if lifecycle is None and not snapshot.current:
+        last_event = await db.scalar(
+            select(Delivery.event).where(
+                Delivery.project_id == snapshot.project_id, Delivery.number == snapshot.number,
+                Delivery.status == "processed", Delivery.event.in_(("closed", "reopened")),
+            ).order_by(Delivery.created_at.desc()).limit(1)
+        )
+        if last_event == "closed":
+            lifecycle = "closed"
     env = await db.get(Environment, (snapshot.project_id, "preview"))
     preview_id = None
     if env.owner_id == review_id:
@@ -257,16 +316,28 @@ async def review_release(review_id: str, request: Request, db: Database, actor: 
     ci = await displayed_ci(
         request, await project_of(db, snapshot.project_id), snapshot,
     ) if current else None
+    owner = await db.get(ReviewSnapshot, env.owner_id) if env.owner_id else None
+    promotion = await existing_promotion(db, approval.id) if approval else None
     return {
+        "lifecycle": lifecycle or "open",
         "current": snapshot.current,
         "eligible": snapshot.eligible,
         "base_sha": snapshot.base_sha,
         "head_sha": snapshot.head_sha,
         "preview_id": preview_id,
         "preview_ready": preview_ready,
+        "preview_status": preview.status if preview else None,
+        "promotion_id": promotion.id if promotion else None,
+        "promotion_status": promotion.status if promotion else None,
         "ci": ci.read() if ci else None,
         "reserved": env.owner_id == review_id,
         "expires_at": iso(env.expires_at) if env.owner_id == review_id else None,
+        "preview_slot": {
+            "busy": bool(env.owner_id or env.active_id),
+            "owner_review_id": env.owner_id,
+            "owner_pr": owner.number if owner else None,
+            "expires_at": iso(env.expires_at),
+        },
         "approval": approval_read(approval) if approval else None,
     }
 
@@ -314,9 +385,10 @@ async def approve(
     evidence_assertions = (assertions.base_sha, assertions.head_sha, assertions.digest)
     operation = await deployment_of(db, preview_id)
     snapshot = await release_gate(db, operation, evidence_assertions)
-    ci = await live_evidence(
-        settings, await project_of(db, snapshot.project_id), snapshot, verify_revision=True,
-    )
+    project = await project_of(db, snapshot.project_id)
+    ci = await live_evidence(settings, project, snapshot, verify_revision=True)
+    require_ci(ci, snapshot.head_sha, fake=is_fake(settings))
+    await verify_preview(request, db, project, operation)
     await db.rollback()
     await lock_project(db, PROJECT_ID)
     operation = await deployment_of(db, preview_id)
@@ -339,7 +411,8 @@ async def approve(
     )
     db.add(approval)
     await db.flush()
-    record(db, operation, "release_approved", actor=actor.id, approval_id=approval.id, ci=ci.read())
+    record(db, operation, "release_approved", actor=actor.id, approval_id=approval.id,
+           digest=approval.digest, revision=approval.head_sha, ci=ci.read())
     await db.commit()
     return approval_read(approval)
 
@@ -354,21 +427,32 @@ async def promote(approval_id: str, request: Request, db: Database, actor: Revie
     approval = await db.get(ReleaseApproval, approval_id)
     if not approval:
         raise HTTPException(404, detail={"code": "approval_not_found"})
+    duplicate = await existing_promotion(db, approval_id)
+    if duplicate:
+        return accepted(duplicate)
     snapshot = await promotion_gate(db, approval)
-    ci = await live_evidence(
-        settings, await project_of(db, approval.project_id), snapshot, verify_revision=True,
-    )
+    project = await project_of(db, approval.project_id)
+    operation = await deployment_of(db, approval.preview_id)
+    ci = await live_evidence(settings, project, snapshot, verify_revision=True)
+    require_ci(ci, snapshot.head_sha, fake=is_fake(settings))
+    await verify_preview(request, db, project, operation)
     await db.rollback()
     await lock_project(db, PROJECT_ID)
     existing, fingerprint = await repeat(db, PROJECT_ID, actor.id, "promote", key, request_data)
     if existing:
         return accepted(existing)
+    duplicate = await existing_promotion(db, approval_id)
+    if duplicate:
+        return accepted(duplicate)
     approval = await db.get(ReleaseApproval, approval_id)
     snapshot = await promotion_gate(db, approval)
     require_ci(ci, snapshot.head_sha, fake=is_fake(settings))
     env = await db.get(Environment, (approval.project_id, "staging"))
     if env.active_id:
         raise conflict("staging_busy")
+    live = await db.get(Deployment, env.live_id) if env.live_id else None
+    if live and live.digest == approval.digest:
+        raise conflict("digest_already_staged", deployment_id=live.id)
     operation = await reserve(
         db,
         settings,
@@ -558,6 +642,7 @@ async def fake_review(
             base_sha=base,
             head_sha=head,
             eligible=True,
+            lifecycle="open",
         )
     )
     await db.commit()

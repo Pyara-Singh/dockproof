@@ -4,7 +4,7 @@ services:
     name: dockproof-api
     runtime: docker
     plan: free
-    healthCheckPath: /api/v1/health
+    healthCheckPath: /api/v1/ready
     dockerCommand: uvicorn dockproof.api:app --host 0.0.0.0 --port $PORT
     autoDeployTrigger: "off"
     envVars:
