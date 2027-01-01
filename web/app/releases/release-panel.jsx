@@ -34,13 +34,13 @@ function statusLabel(state) {
 }
 
 export function releaseVerdict(release, reviewer = false) {
-  if (release.promotion_status === "succeeded") return ["Staging verified", "The staging deployment verified the approved revision."];
-  if (activeStates.has(release.promotion_status)) return ["Promoting", "Verifying staging against the approved digest."];
   if (release.lifecycle === "closed") return ["PR closed", "Reopen the pull request to release a revision."];
   if (release.lifecycle === "merged") return ["PR merged", "This pull request is part of the release history."];
   if (release.lifecycle === "draft") return ["Draft PR", "Mark the pull request ready for review."];
   if (!release.current) return ["Superseded revision", "Open the current revision from the review queue."];
   if (!release.eligible) return ["Ineligible PR", "Use an allowed branch in the connected repository."];
+  if (release.promotion_status === "succeeded") return ["Promotion verified", "This revision was verified in staging. See Environments for the current deployment."];
+  if (activeStates.has(release.promotion_status)) return ["Promoting", "Verifying staging against the approved digest."];
   if (release.ci?.state !== "passed") return [
     release.ci?.state === "failed" ? "Blocked by CI" : "Waiting for required CI",
     labels[release.ci?.state === "unavailable" ? "github_ci_unavailable" : `required_ci_${release.ci?.state}`] ||
