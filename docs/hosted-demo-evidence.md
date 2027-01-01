@@ -55,3 +55,27 @@ The automated release test exercises preview, digest approval, staging, and roll
 It also verifies that failed or unavailable CI blocks approval, that a result for a
 different commit is rejected, and that failure after queueing blocks the worker before
 it submits a staging deploy.
+
+## Live staging and rollback with the current gate
+
+On January 1, 2027 UTC, DockProof ran demo PR #4 through a fresh live preview, explicit
+digest approval, staging promotion, and rollback. The required `dockproof-ci` job passed
+for the exact head commit. DockProof recorded the fresh CI and live preview checks before
+submitting the approved digest to Render. The public staging endpoint independently returned
+the candidate commit and HTTP 200 health during promotion, then the baseline commit and
+HTTP 200 health after rollback.
+
+| Operation | Verified revision | Render resolved image digest | Request to verification |
+| --- | --- | --- | --- |
+| [Preview](https://dashboard.render.com/web/srv-dcp9s4ajnfac73cjisi0/deploys/dep-dcrqaacs728c73dl5c2g) | `603bcf096d82cde07251dc4ddd221fe93716b9b6` | `sha256:a4daed826734c6b6ffd9d9dd924516a1de93853dd9391af160bf20c8673686de` | 3 min |
+| [Staging promotion](https://dashboard.render.com/web/srv-dcp9s4ajnfac73cjisk0/deploys/dep-dcrqfmqvcj2c73867p40) | `603bcf096d82cde07251dc4ddd221fe93716b9b6` | `sha256:a4daed826734c6b6ffd9d9dd924516a1de93853dd9391af160bf20c8673686de` | 68 sec |
+| [Staging rollback](https://dashboard.render.com/web/srv-dcp9s4ajnfac73cjisk0/deploys/dep-dcrqgc740ujc73a0j0j0) | `731ded33d281d1f66781902caeacaf0a0e6222c5` | `sha256:d998ad9e3b7a1311aef095b5cd5443617d5aabc9a474e57acd0a2f997010528b` | 42 sec |
+
+Timings are rounded from DockProof's queued and verified events. The staging rollback
+took **41.82 seconds** and left staging on the same baseline digest recorded before the
+test. This run used the existing free services and operator-hosted worker.
+
+[Demo PR #4](https://github.com/Pyara-Singh/PR2-demo/pull/4) ·
+[Required CI job](https://github.com/Pyara-Singh/PR2-demo/actions/runs/53094475973/job/164413262760) ·
+[Candidate image build](https://github.com/Pyara-Singh/PR2-demo/actions/runs/53142629668) ·
+[Staging version](https://pr2-staging-dkbn.onrender.com/version)

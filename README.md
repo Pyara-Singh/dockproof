@@ -14,10 +14,8 @@ The hosted demo shows a sample release to visitors. Live deployment actions requ
 
 | Hosted test | Result |
 | --- | --- |
-| Staging and rollback rehearsal | Two synthetic changes reached live staging. Rollback restored the baseline digest in **41 seconds**, and the staging endpoint returned the original commit. [Deployment evidence](docs/hosted-demo-evidence.md#second-release-and-live-rollback) |
-| Exact-commit release gate | GitHub Actions passed on demo PR #4's exact head SHA. The Render preview passed its health check and served the same SHA from the verified image. [CI and preview evidence](docs/hosted-demo-evidence.md#exact-commit-release-gate) |
-
-The staging and rollback rehearsal predates the current gate. The current gate ran through live preview on PR #4, and the automated release test covers staging, rollback, and CI failures.
+| Current release gate | PR #4 passed exact-commit CI, reached live staging after digest approval, and rolled back to the verified baseline in **42 seconds**. [Deployment evidence](docs/hosted-demo-evidence.md#live-staging-and-rollback-with-the-current-gate) |
+| Earlier rehearsal | Two synthetic releases reached staging, and a live rollback restored the first release in **41 seconds**. [Earlier evidence](docs/hosted-demo-evidence.md#second-release-and-live-rollback) |
 
 ## How it works
 
