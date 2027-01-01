@@ -120,17 +120,18 @@ async def decide_review(
 ) -> ReviewRead:
     snapshot = await session.get(ReviewSnapshot, review_id)
     if snapshot:
-        await lock_project(session, snapshot.project_id)
+        await reviewer(await member(request, session))
+        raise conflict("digest_approval_required")
     review = await get_review(session, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="Review not found")
     identity = payload.reviewer
-    if request.app.state.settings.app_mode == "hosted" or snapshot:
+    if request.app.state.settings.app_mode == "hosted":
         actor = await reviewer(await member(request, session))
         identity = f"{actor.login} ({actor.id})"
     if review.decision_status != ReviewStatus.awaiting_approval:
         raise HTTPException(status_code=409, detail="Review is not awaiting human approval")
-    if payload.decision == "approve" and review.overall_decision == Decision.blocked:
+    if payload.decision == "approve" and review.overall_decision != Decision.pass_review:
         raise conflict("review_blocked")
     await save_human_decision(
         session,

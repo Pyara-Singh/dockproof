@@ -1,15 +1,17 @@
 from datetime import UTC
+from time import monotonic
 from typing import Annotated, Literal
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dockproof.ci import CIResult
 from dockproof.database import get_session
 from dockproof.demo import DEMO_DATA
-from dockproof.models import PullRequest, ReviewSession
+from dockproof.models import PullRequest, ReviewSession, ReviewStatus
 from dockproof.release_models import (
     Deployment,
     DeploymentEvent,
@@ -25,12 +27,14 @@ from dockproof.releases import (
     check_snapshot,
     conflict,
     deployment_of,
+    future,
     lock_project,
     project_of,
     promotion_gate,
     record,
     release_gate,
     repeat,
+    require_ci,
     reserve,
     worker_is_online,
 )
@@ -127,12 +131,31 @@ def approval_read(approval):
     }
 
 
-async def matches_github(settings, project, snapshot):
-    if settings.release_provider == "fake":
-        return
+async def live_evidence(settings, project, snapshot, *, verify_revision=False) -> CIResult:
+    async with httpx.AsyncClient(timeout=8) as client:
+        provider = Providers(settings, client)
+        if verify_revision and not provider.fake:
+            await matches_github(provider, project, snapshot)
+        return await provider.ci(project, snapshot.head_sha)
+
+
+async def displayed_ci(request, project, snapshot):
+    settings = request.app.state.settings
+    cache = request.app.state.ci_display_cache
+    key = (project.repository, snapshot.head_sha, settings.required_checks)
+    cached = cache.get(key)
+    if cached and cached[0] > monotonic():
+        return cached[1]
+    result = await live_evidence(settings, project, snapshot)
+    if len(cache) >= 128:
+        cache.pop(next(iter(cache)))
+    cache[key] = (monotonic() + 75, result)
+    return result
+
+
+async def matches_github(provider, project, snapshot):
     try:
-        async with httpx.AsyncClient(timeout=8) as client:
-            revision = await Providers(settings, client).revision(project, snapshot.number)
+        revision = await provider.revision(project, snapshot.number)
     except (httpx.HTTPError, ValueError, KeyError, ProviderFailure):
         raise HTTPException(503, detail={"code": "github_revision_unavailable"}) from None
     if (
@@ -193,7 +216,7 @@ async def environments(project_id: str, db: Database, actor: Member):
 
 
 @router.get("/reviews/{review_id}/release")
-async def review_release(review_id: str, db: Database, actor: Member):
+async def review_release(review_id: str, request: Request, db: Database, actor: Member):
     snapshot = await db.get(ReviewSnapshot, review_id)
     if not snapshot:
         return {"current": False, "eligible": False, "legacy": True}
@@ -223,12 +246,25 @@ async def review_release(review_id: str, db: Database, actor: Member):
         if preview_id
         else None
     )
+    current = snapshot.current and snapshot.eligible
+    preview = await db.get(Deployment, preview_id) if preview_id else None
+    preview_ready = (
+        current and env.owner_id == review_id and env.live_id == preview_id
+        and env.active_id is None and future(env.expires_at) and preview is not None
+        and preview.status == "ready" and preview.head_sha == snapshot.head_sha
+        and preview.digest is not None
+    )
+    ci = await displayed_ci(
+        request, await project_of(db, snapshot.project_id), snapshot,
+    ) if current else None
     return {
         "current": snapshot.current,
         "eligible": snapshot.eligible,
         "base_sha": snapshot.base_sha,
         "head_sha": snapshot.head_sha,
         "preview_id": preview_id,
+        "preview_ready": preview_ready,
+        "ci": ci.read() if ci else None,
         "reserved": env.owner_id == review_id,
         "expires_at": iso(env.expires_at) if env.owner_id == review_id else None,
         "approval": approval_read(approval) if approval else None,
@@ -274,14 +310,18 @@ async def preview(
 async def approve(
     preview_id: str, assertions: ApprovalAssertions, request: Request, db: Database, actor: Reviewer
 ):
+    settings = request.app.state.settings
+    evidence_assertions = (assertions.base_sha, assertions.head_sha, assertions.digest)
+    operation = await deployment_of(db, preview_id)
+    snapshot = await release_gate(db, operation, evidence_assertions)
+    ci = await live_evidence(
+        settings, await project_of(db, snapshot.project_id), snapshot, verify_revision=True,
+    )
+    await db.rollback()
     await lock_project(db, PROJECT_ID)
     operation = await deployment_of(db, preview_id)
-    snapshot = await release_gate(
-        db,
-        operation,
-        (assertions.base_sha, assertions.head_sha, assertions.digest),
-        fake=request.app.state.settings.release_provider == "fake",
-    )
+    snapshot = await release_gate(db, operation, evidence_assertions)
+    require_ci(ci, snapshot.head_sha, fake=is_fake(settings))
     existing = await db.scalar(
         select(ReleaseApproval).where(
             ReleaseApproval.preview_id == preview_id,
@@ -299,7 +339,7 @@ async def approve(
     )
     db.add(approval)
     await db.flush()
-    record(db, operation, "release_approved", actor=actor.id, approval_id=approval.id)
+    record(db, operation, "release_approved", actor=actor.id, approval_id=approval.id, ci=ci.read())
     await db.commit()
     return approval_read(approval)
 
@@ -307,7 +347,6 @@ async def approve(
 @router.post("/approvals/{approval_id}/promote", status_code=202)
 async def promote(approval_id: str, request: Request, db: Database, actor: Reviewer, key: Key):
     settings = request.app.state.settings
-    fake = settings.release_provider == "fake"
     request_data = {"approval_id": approval_id}
     existing, fingerprint = await repeat(db, PROJECT_ID, actor.id, "promote", key, request_data)
     if existing:
@@ -315,16 +354,18 @@ async def promote(approval_id: str, request: Request, db: Database, actor: Revie
     approval = await db.get(ReleaseApproval, approval_id)
     if not approval:
         raise HTTPException(404, detail={"code": "approval_not_found"})
-    snapshot = await promotion_gate(db, approval, fake=fake)
-    project = await project_of(db, approval.project_id)
-    await matches_github(settings, project, snapshot)
+    snapshot = await promotion_gate(db, approval)
+    ci = await live_evidence(
+        settings, await project_of(db, approval.project_id), snapshot, verify_revision=True,
+    )
     await db.rollback()
     await lock_project(db, PROJECT_ID)
     existing, fingerprint = await repeat(db, PROJECT_ID, actor.id, "promote", key, request_data)
     if existing:
         return accepted(existing)
     approval = await db.get(ReleaseApproval, approval_id)
-    await promotion_gate(db, approval, fake=fake)
+    snapshot = await promotion_gate(db, approval)
+    require_ci(ci, snapshot.head_sha, fake=is_fake(settings))
     env = await db.get(Environment, (approval.project_id, "staging"))
     if env.active_id:
         raise conflict("staging_busy")
@@ -475,7 +516,6 @@ async def fake_review(
     request: Request,
     db: Database,
     actor: Member,
-    background: BackgroundTasks,
 ):
     if not is_fake(request.app.state.settings):
         raise HTTPException(404)
@@ -504,7 +544,10 @@ async def fake_review(
     pull = PullRequest(**data)
     db.add(pull)
     await db.flush()
-    review = ReviewSession(pull_request_id=pull.id)
+    review = ReviewSession(
+        pull_request_id=pull.id, status=ReviewStatus.awaiting_approval,
+        summary="Local fixture uses simulated CI.",
+    )
     db.add(review)
     await db.flush()
     db.add(
@@ -518,5 +561,4 @@ async def fake_review(
         )
     )
     await db.commit()
-    background.add_task(request.app.state.orchestrator.run, review.id)
     return {"review_id": review.id}

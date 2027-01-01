@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 
+from dockproof.ci import CIResult, github_ci, simulated_ci
 from dockproof.releases import DIGEST, SHA
 
 GITHUB = "https://api.github.com"
@@ -101,17 +102,11 @@ class Providers:
         )
         return Revision(base_sha, head_sha, payload["state"] == "open", eligible, payload)
 
-    async def diff(self, project, number: int) -> str:
-        headers = {**self.github, "Accept": "application/vnd.github.diff"}
-        url = f"{GITHUB}/repos/{project.repository}/pulls/{number}"
-        data = bytearray()
-        async with self.client.stream("GET", url, headers=headers) as response:
-            response.raise_for_status()
-            async for chunk in response.aiter_bytes():
-                data.extend(chunk[: 2_000_000 - len(data)])
-                if len(data) >= 2_000_000:
-                    break
-        return data.decode("utf-8", errors="replace")
+    async def ci(self, project, head_sha: str) -> CIResult:
+        if self.fake:
+            return simulated_ci(head_sha)
+        token = self.settings.github_token if "Authorization" in self.github else ""
+        return await github_ci(self.settings, self.client, project.repository, head_sha, token=token)
 
     async def dispatch(self, project, operation) -> str | None:
         if self.fake:

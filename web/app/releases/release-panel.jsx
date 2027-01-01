@@ -10,8 +10,13 @@ const labels = {
   preview_busy: "Another request holds the shared preview. Check Environments for its owner.",
   preview_expired: "The preview expired. Request a new preview before approving it.",
   revision_changed: "The PR revision or eligibility changed. Open the current review.",
-  required_test_missing_or_failed: "The required base-versus-head test needs passing head evidence.",
-  review_approval_required: "Record the human review decision before approving the release.",
+  required_ci_failed: "A required CI check did not pass. Review its GitHub logs.",
+  required_ci_missing: "GitHub has no required check for this commit yet.",
+  required_ci_pending: "Required CI is still running on this commit.",
+  required_ci_ambiguous: "More than one GitHub check uses a required name.",
+  required_ci_unconfigured: "An operator needs to configure required CI.",
+  github_ci_unavailable: "GitHub CI could not be verified. Try again.",
+  preview_unverified: "The active preview could not be verified.",
   github_revision_unavailable: "GitHub could not confirm the current PR. Try again.",
   staging_busy: "Staging already has an operation in progress.",
   staging_version_changed: "Staging changed. Review the current release before restoring.",
@@ -158,9 +163,10 @@ function Operation({ operation }) {
   </div>;
 }
 
-export function ReviewRelease({ review, session }) {
+export function ReviewRelease({ review, session, refreshRevision }) {
   const [release, setRelease] = useState(null);
-  const [approvalPrompt, setApprovalPrompt] = useState(false);
+  const [approvalPrompt, setApprovalPrompt] = useState(null);
+  const [refreshError, setRefreshError] = useState("");
   const [promotionId, setPromotionId] = useState(null);
   const preview = useOperation();
   const promotion = useOperation();
@@ -168,6 +174,7 @@ export function ReviewRelease({ review, session }) {
   const refresh = useCallback(async () => {
     const next = await request(`/reviews/${review.id}/release`);
     setRelease(next);
+    setRefreshError("");
     return next;
   }, [review.id]);
   useEffect(() => {
@@ -175,8 +182,8 @@ export function ReviewRelease({ review, session }) {
       if (document.hidden) return;
       try {
         await refresh();
-      } catch {
-        // The explicit deployment actions report server errors.
+      } catch (failure) {
+        setRefreshError(message(failure));
       }
     };
     void poll();
@@ -186,42 +193,82 @@ export function ReviewRelease({ review, session }) {
   useEffect(() => {
     if (release?.preview_id) void preview.inspect(release.preview_id);
   }, [release?.preview_id, release?.reserved, preview.inspect]);
-  if (!release || release.legacy) return null;
+  if (!release) return <section className="release-panel">
+    <h2>Release gate</h2>
+    <p role="status">{refreshError || "Loading release evidence…"}</p>
+  </section>;
+  if (release.legacy) return null;
   const assertions = { base_sha: release.base_sha, head_sha: release.head_sha };
   const operation = release.preview_id === preview.operation?.id ? preview.operation : null;
-  const ready = operation?.status === "ready" && release.reserved && Date.parse(release.expires_at) > Date.now();
-  return <section className="release-panel" aria-label="Release">
-    <h2>Release this revision</h2>
+  const current = release.current && release.eligible;
+  const ready = current && release.preview_ready && operation?.status === "ready" &&
+    operation.head_sha === assertions.head_sha && Date.parse(release.expires_at) > Date.now();
+  const ci = release.ci;
+  const approved = ready && release.approval?.digest === operation.digest &&
+    release.approval.head_sha === operation.head_sha;
+  const canApprove = ready && ci?.state === "passed" && !refreshError && session.reviewer;
+  const promoted = Boolean(release.approval && promotion.operation?.approval_id === release.approval.id &&
+    promotion.operation.status === "succeeded");
+  let verdict = ["Ready for staging", "Promote the approved image digest."];
+  if (promoted) verdict = ["Staging verified", "The staging deployment verified the approved revision."];
+  else if (activeStates.has(promotion.operation?.status)) verdict = ["Promoting", "Verifying staging against the approved digest."];
+  else if (!release.current) verdict = ["Superseded revision", "Select the current revision from the review queue."];
+  else if (!release.eligible) verdict = ["Ineligible PR", "Mark it ready for review and use an allowed branch in the connected repository."];
+  else if (refreshError) verdict = ["Evidence unavailable", "Retry when the release API is reachable."];
+  else if (ci?.state !== "passed") verdict = [
+    ci?.state === "failed" ? "Blocked by CI" : "Waiting for required CI",
+    labels[ci?.state === "unavailable" ? "github_ci_unavailable" : `required_ci_${ci?.state}`] ||
+      "GitHub CI evidence is required for this commit.",
+  ];
+  else if (!ready) verdict = ["Preview required", release.reserved
+    ? "Wait for the preview to verify, or inspect the deployment below."
+    : "Deploy this commit to the shared preview."];
+  else if (!approved) verdict = ["Approval required", session.reviewer
+    ? "Open the verified preview and approve its exact image digest."
+    : "A release reviewer must approve the verified image digest."];
+  return <section className="release-panel" aria-label="Release gate">
+    <h2>Release gate</h2>
+    <div className="release-verdict" role="status">
+      <strong>{verdict[0]}</strong>
+      <p>{verdict[1]}</p>
+    </div>
     <dl>
-      <dt>Base</dt><dd><code>{assertions.base_sha}</code></dd>
-      <dt>Head</dt><dd><code>{assertions.head_sha}</code></dd>
+      <dt>Commit</dt><dd><code>{assertions.head_sha}</code></dd>
+      <dt>Required CI</dt><dd>{ci ? statusLabel(ci.state) : "Unavailable for this revision"}{ci?.simulated && " · simulated"}</dd>
+      <dt>Preview</dt><dd>{ready ? "Verified" : operation ? statusLabel(operation.status) : "Required"}</dd>
+      <dt>Digest approval</dt><dd>{approved ? "Recorded for this digest" : release.approval
+        ? "Recorded for a previous preview" : "Required"}</dd>
     </dl>
-    {!release.current && <p>Historical snapshot. Select the current revision to deploy.</p>}
-    {release.current && !release.eligible && <p>This PR is outside the registered executable branch policy.</p>}
+    {ci?.checks?.length > 0 && <details>
+      <summary>CI check details</summary>
+      <ul>{ci.checks.map((check) => <li key={check.name}>
+        {check.url ? <a href={check.url} target="_blank" rel="noreferrer">{check.name}</a> : check.name}
+        {" · "}{statusLabel(check.state)}
+      </li>)}</ul>
+    </details>}
     <div className="release-buttons">
-      {release.current && release.eligible && !release.reserved &&
+      {current && !release.reserved &&
         <button className="secondary-button" disabled={actions.busy} onClick={() => actions.act(async () => {
           const result = await actions.post(`/reviews/${review.id}/preview`, assertions);
           await preview.inspect(result.deployment_id);
           await refresh();
         })}>Deploy preview</button>}
+      {refreshRevision && <button className="secondary-button" onClick={refreshRevision}>Refresh PR from GitHub</button>}
       <Link href="/releases">View environments</Link>
     </div>
     <Operation operation={operation} />
-    {ready && release.current && session.reviewer && review.status === "approved" && !release.approval && (
-      approvalPrompt ? <div className="release-operation">
-        <p>Approve <code>{assertions.head_sha}</code> with digest <code>{operation.digest}</code> for staging.</p>
-        <div className="release-buttons">
-          <button className="secondary-button" disabled={actions.busy} onClick={() => actions.act(async () => {
-            await actions.post(`/deployments/${operation.id}/approval`, { ...assertions, digest: operation.digest });
-            setApprovalPrompt(false);
-            await refresh();
-          })}>Confirm release approval</button>
-          <button className="secondary-button" onClick={() => setApprovalPrompt(false)}>Cancel</button>
-        </div>
-      </div> : <button className="secondary-button" onClick={() => setApprovalPrompt(true)}>Approve for staging</button>
-    )}
-    {ready && release.current && release.approval && !activeStates.has(promotion.operation?.status) &&
+    {canApprove && !approved && (approvalPrompt === operation.id ? <div className="release-operation">
+      <p>Approve digest <code>{operation.digest}</code> for staging.</p>
+      <div className="release-buttons">
+        <button className="secondary-button" disabled={actions.busy} onClick={() => actions.act(async () => {
+          await actions.post(`/deployments/${operation.id}/approval`, { ...assertions, digest: operation.digest });
+          setApprovalPrompt(null);
+          await refresh();
+        })}>Confirm release approval</button>
+        <button className="secondary-button" onClick={() => setApprovalPrompt(null)}>Cancel</button>
+      </div>
+    </div> : <button className="secondary-button" onClick={() => setApprovalPrompt(operation.id)}>Approve for staging</button>)}
+    {canApprove && approved && !promoted && !activeStates.has(promotion.operation?.status) &&
       <button className="secondary-button" disabled={actions.busy} onClick={() => actions.act(async () => {
         const result = await actions.post(`/approvals/${release.approval.id}/promote`);
         setPromotionId(result.deployment_id);

@@ -14,38 +14,21 @@ class InvalidWebhookSignature(ValueError):
     pass
 
 
-def format_review_comment(report: dict) -> str:
-    """Create a bounded, human-readable GitHub comment from stored review evidence."""
-    decision = str(report.get("decision", "needs_work")).replace("_", " ").upper()
-    summary = str(report.get("summary", "Evidence report completed."))[:500]
+def format_review_comment(evidence: dict) -> str:
+    """Summarize one commit's CI evidence without scoring or model commentary."""
     lines = [
-        "## DockProof evidence report",
+        "## DockProof CI evidence",
         "",
-        f"**Advisory decision:** `{decision}`",
-        f"{summary}",
-        "",
-        "| Evidence area | Status | Score |",
-        "| --- | --- | ---: |",
+        f"Commit: `{evidence['head_sha']}`",
+        f"Required CI: **{evidence['state']}**",
     ]
-    findings: list[str] = []
-    for agent in report.get("agents", []):
-        title = str(agent.get("title", agent.get("role", "Agent")))[:80]
-        status = str(agent.get("status", "unknown"))[:24]
-        score = agent.get("score")
-        score_text = f"{float(score):.0f}" if isinstance(score, (int, float)) else "—"
-        lines.append(f"| {title} | `{status}` | {score_text} |")
-        for finding in agent.get("findings", [])[:3]:
-            severity = str(finding.get("severity", "info")).upper()
-            title = str(finding.get("title", "Finding"))[:160]
-            findings.append(f"- **{severity}:** {title}")
-    if findings:
-        lines.extend(["", "### Findings", *findings[:8]])
-    lines.extend(
-        [
-            "",
-            "This report is advisory. A human reviewer must still approve or request changes.",
-        ]
-    )
+    checks = evidence["checks"]
+    if checks:
+        lines.append("")
+        for check in checks:
+            name = check["name"].replace("[", "").replace("]", "").replace("\n", " ")
+            label = f"[{name}]({check['url']})" if check["url"] else name
+            lines.append(f"- {label} — {check['state']}")
     return "\n".join(lines)
 
 

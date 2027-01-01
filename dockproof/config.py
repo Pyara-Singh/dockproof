@@ -84,7 +84,13 @@ class Settings(BaseSettings):
     github_oauth_client_secret: str = ""
     github_allowed_user_ids: str = ""
     github_reviewer_ids: str = ""
-    release_test_command: str = ""
+    release_required_checks: str = "dockproof-ci"
+
+    @property
+    def required_checks(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(
+            value.strip() for value in self.release_required_checks.split(",") if value.strip()
+        ))
 
     @property
     def allowed_user_ids(self) -> set[int]:

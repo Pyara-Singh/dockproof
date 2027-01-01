@@ -329,6 +329,22 @@ svg { width: 1.05rem; height: 1.05rem; stroke-width: 1.8; }
   text-underline-offset: 0.2em;
 }
 
+.release-verdict {
+  border-left: 3px solid #516d55;
+  padding: 0.5rem 0.85rem;
+  background: #eef2e9;
+}
+
+.release-verdict p {
+  margin: 0.3rem 0 0;
+}
+
+.release-checks {
+  margin: 0.75rem 0;
+  padding-left: 1.25rem;
+  list-style: disc;
+}
+
 .release-operation {
   margin: 0.75rem 0;
   padding: 1rem;

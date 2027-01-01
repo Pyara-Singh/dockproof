@@ -15,7 +15,7 @@ export default function PoliciesPage() {
     {!policies && !error ? <p className="utility-empty"><LoaderCircle className="spin"/> Loading active policies…</p> : null}
     {policies && <section className="policy-grid">
       <article className="policy-card"><ShieldCheck /><h2>Review gate</h2>
-        <p>Human approval is required. Blocked reviews cannot be approved.</p>
+        <p>Staging requires passing GitHub CI for the exact commit, a verified preview, and approval of the image digest.</p>
         <p>Webhook signature <strong>{policies.review.webhook_signature_required ? "required" : "unconfigured"}</strong></p>
       </article>
       <article className="policy-card"><ShieldCheck /><h2>Sandbox</h2>

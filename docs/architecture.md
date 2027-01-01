@@ -1,35 +1,28 @@
 # Architecture decisions
 
-## Deployable boundaries
+## Control plane
 
-The API is the trusted control plane. It authenticates GitHub events, persists state, and
-dispatches only opaque review identifiers. Workers load review context from PostgreSQL and
-execute a LangGraph lifecycle. The web application reads evidence through the API and cannot
-directly reach Kafka, object storage, sandboxes, or GitHub credentials.
+The FastAPI API verifies GitHub webhook signatures, registers the exact PR revision and
+writes release requests to PostgreSQL. The dashboard reads revisions, gate decisions,
+and deployment events through the API. The release worker uses scoped credentials to
+dispatch image builds and deploy exact digests to Render.
 
-Agent roles are Python components rather than separately deployed services. This keeps local
-development understandable while worker replicas provide horizontal scale. Roles can later be
-split by Kafka topic without changing API contracts or persisted task records.
+## Release gate
 
-## Trust zones
+GitHub Actions must report a successful result for every configured job on the PR head
+SHA. The API checks GitHub before approving a digest and again before queuing staging.
+The worker rechecks the current revision and CI before submitting to Render.
 
-1. **Control plane:** API, worker, PostgreSQL, queue, and secret manager.
-2. **Model plane:** bounded prompts containing explicitly delimited untrusted PR content.
-3. **Execution plane:** disposable sandboxes with no control-plane credentials or internal
-   network route.
-4. **Human plane:** evidence dashboard and GitHub checks that make the final decision explicit.
+The preview binds the commit to a digest. Confirmation shows that digest. The approval
+is tied to the review snapshot and preview assignment, and requires a current, unexpired
+preview. Audit events record the CI runs and each released image. Existing evidence
+records remain readable.
 
-## Evidence contract
+## Release execution
 
-Every agent returns a status, numeric score, structured findings, and raw evidence. Aggregation
-is deterministic: critical findings block; failed empirical checks require work; all other
-results still require human approval. Model prose can enrich a finding but cannot override this
-policy.
+PostgreSQL records submission intent before each provider call. The worker verifies
+the provider's resolved digest and the application's live revision. When a network
+response is lost, the worker reconciles against the providers before retrying. Rollback
+deploys a previously verified staging digest and checks the restored version.
 
-## Scaling model
-
-Kafka partitions distribute review IDs across worker replicas. Each review runs independent
-agent tasks concurrently. PostgreSQL is authoritative for state; S3 contains larger immutable
-reports; Qdrant contains project goals, ADRs, and past-review embeddings. OpenTelemetry trace IDs
-match persisted review trace IDs so API, worker, model, and sandbox activity can be correlated.
-
+The local Coding Agent follows a separate workflow for drafting changes on a branch.

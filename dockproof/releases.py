@@ -9,8 +9,9 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dockproof.ci import CIResult
 from dockproof.database import SessionFactory
-from dockproof.models import Decision, ReviewStatus, TaskStatus, utcnow
+from dockproof.models import utcnow
 from dockproof.release_models import (
     Deployment,
     DeploymentEvent,
@@ -20,7 +21,6 @@ from dockproof.release_models import (
     ReleaseJob,
     ReviewSnapshot,
 )
-from dockproof.repository import get_review
 
 PROJECT_ID = "demo"
 SHA = r"[0-9a-f]{40}"
@@ -213,11 +213,20 @@ def check_snapshot(snapshot, assertions=None):
         raise conflict("revision_changed")
 
 
-async def release_gate(db, preview, assertions, *, fake=False):
+def require_ci(ci: CIResult, head_sha: str, *, fake: bool) -> None:
+    if ci.head_sha != head_sha or ci.simulated != fake:
+        raise conflict("revision_changed")
+    if ci.state == "unavailable":
+        raise HTTPException(503, detail={"code": "github_ci_unavailable"})
+    if ci.state != "passed":
+        raise conflict("required_ci_" + ci.state)
+
+
+async def release_gate(db, preview, assertions):
     snapshot = await db.get(ReviewSnapshot, preview.review_id)
     check_snapshot(snapshot, assertions[:2])
     env = await db.get(Environment, (preview.project_id, "preview"))
-    if not future(env.expires_at) or preview.status == "expired":
+    if not env or not future(env.expires_at) or preview.status == "expired":
         raise conflict("preview_expired")
     if (
         preview.action != "preview"
@@ -225,34 +234,19 @@ async def release_gate(db, preview, assertions, *, fake=False):
         or env.live_id != preview.id
         or env.active_id
         or env.owner_id != preview.review_id
+        or preview.head_sha != snapshot.head_sha
         or preview.digest != assertions[2]
     ):
         raise conflict("preview_unverified")
-    review = await get_review(db, snapshot.review_id)
-    if review.status != ReviewStatus.approved or review.overall_decision == Decision.blocked:
-        raise conflict("review_approval_required")
-    reproduction = next((task for task in review.tasks if task.agent_role == "reproduction"), None)
-    if not reproduction or reproduction.status != TaskStatus.passed:
-        raise conflict("required_test_missing_or_failed")
-    evidence = reproduction.evidence
-    verified = (
-        type(evidence.get("base", {}).get("exit_code")) is int
-        and evidence.get("head", {}).get("exit_code") == 0
-        and not evidence["base"].get("timed_out")
-        and not evidence["head"].get("timed_out")
-    )
-    if not verified and not (fake and evidence.get("same_test_used")):
-        raise conflict("required_test_missing_or_failed")
     return snapshot
 
 
-async def promotion_gate(db, approval: ReleaseApproval, *, fake=False):
+async def promotion_gate(db, approval: ReleaseApproval):
     preview = await deployment_of(db, approval.preview_id)
     snapshot = await release_gate(
         db,
         preview,
         (approval.base_sha, approval.head_sha, approval.digest),
-        fake=fake,
     )
     if snapshot.project_id != approval.project_id or snapshot.review_id != approval.review_id:
         raise conflict("revision_changed")

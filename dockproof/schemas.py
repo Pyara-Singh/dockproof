@@ -19,7 +19,7 @@ class AgentResult(BaseModel):
     title: str
     status: TaskStatus
     summary: str
-    score: float = Field(ge=0, le=100)
+    score: float | None = Field(default=None, ge=0, le=100)
     findings: list[Finding] = Field(default_factory=list)
     evidence: dict = Field(default_factory=dict)
 

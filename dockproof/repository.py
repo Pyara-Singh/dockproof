@@ -95,7 +95,7 @@ async def list_reviews(
 
 async def mark_review_running(session: AsyncSession, review: ReviewSession) -> None:
     review.status = ReviewStatus.running
-    review.summary = "Agents are collecting evidence"
+    review.summary = "Collecting GitHub CI evidence"
     review.started_at = utcnow()
     review.error = ""
     await session.commit()
@@ -122,13 +122,6 @@ async def prepare_tasks(
     return tasks
 
 
-async def mark_task_running(session: AsyncSession, task: AgentTask) -> None:
-    task.status = TaskStatus.running
-    task.summary = "Inspecting the change"
-    task.started_at = utcnow()
-    await session.commit()
-
-
 async def save_agent_result(session: AsyncSession, task: AgentTask, result: AgentResult) -> None:
     task.status = result.status
     task.title = result.title
@@ -146,8 +139,8 @@ async def complete_review(
     *,
     decision: Decision,
     summary: str,
-    alignment_score: float,
-    risk_score: float,
+    alignment_score: float | None,
+    risk_score: float | None,
     artifact_uri: str = "",
 ) -> None:
     review.status = ReviewStatus.awaiting_approval

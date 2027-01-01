@@ -48,7 +48,9 @@ def test_secure_demo_produces_evidence_and_accepts_human_decision() -> None:
         review = response.json()
         assert review["status"] == "awaiting_approval"
         assert review["overall_decision"] == "pass"
-        assert len(review["tasks"]) == 5
+        assert [task["agent_role"] for task in review["tasks"]] == ["ci"]
+        assert review["tasks"][0]["evidence"]["head_sha"] == review["pull_request"]["head_sha"]
+        assert review["tasks"][0]["evidence"]["simulated"]
         assert review["artifact_uri"]
 
         decision = client.post(
@@ -74,9 +76,9 @@ def test_security_regression_is_blocked() -> None:
         assert rejected.status_code == 200
         assert rejected.json()["status"] == "rejected"
     assert review["overall_decision"] == "blocked"
-    security = next(task for task in review["tasks"] if task["agent_role"] == "security")
-    assert security["status"] == "failed"
-    assert any(finding["severity"] == "critical" for finding in security["findings"])
+    ci, = review["tasks"]
+    assert ci["status"] == "failed"
+    assert ci["evidence"]["state"] == "failed"
 
 
 def test_legacy_blocked_approval_is_ineffective() -> None:

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from dockproof.api import app
+from dockproof.ci import CIResult, simulated_ci
 from dockproof.config import get_settings
 from dockproof.database import SessionFactory
 from dockproof.models import utcnow
@@ -104,7 +105,8 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
             id = result.json()["review_id"]
             review = client.get(f"{API}/reviews/{id}").json()
             assert review["managed"]
-            assert post(f"/reviews/{id}/decision", {"decision": "approve"}).status_code == 200
+            assert not review["tasks"]
+            assert post(f"/reviews/{id}/decision", {"decision": "approve"}).json()["detail"]["code"] == "digest_approval_required"
             return id, {field: review["pull_request"][field] for field in ("base_sha", "head_sha")}
 
         async def drain(adapter=None, *, once=False, restart=False):
@@ -237,9 +239,6 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
                     },
                 )
 
-            async def diff(self, _project, _number):
-                return ""
-
             async def submit_render(self, project, target, deploy):
                 self.submissions += 1
                 raise httpx.ReadTimeout("response dropped")
@@ -276,9 +275,43 @@ def test_fake_release_pipeline_and_reconciliation(monkeypatch):
         digest = operation(first)["digest"]
         approval_url = f"/deployments/{first}/approval"
         assert post(approval_url, {**assertions, "digest": "sha256:" + "0" * 64}).status_code == 409
+        original_ci = Providers.ci
+
+        async def failed_ci(self, project, sha):
+            return simulated_ci(sha, "failed")
+
+        async def wrong_commit_ci(self, project, sha):
+            return simulated_ci("e" * 40)
+
+        async def unavailable_ci(self, project, sha):
+            return CIResult(sha, "unavailable", simulated=True)
+
+        for ci_method, status, code in (
+            (failed_ci, 409, "required_ci_failed"),
+            (wrong_commit_ci, 409, "revision_changed"),
+            (unavailable_ci, 503, "github_ci_unavailable"),
+        ):
+            monkeypatch.setattr(Providers, "ci", ci_method)
+            rejected = post(approval_url, {**assertions, "digest": digest})
+            assert rejected.status_code == status, rejected.text
+            assert rejected.json()["detail"]["code"] == code
+        monkeypatch.setattr(Providers, "ci", original_ci)
         approved = post(approval_url, {**assertions, "digest": digest})
         assert approved.status_code == 201, approved.text
-        promotion = post(f"/approvals/{approved.json()['id']}/promote", key="baseline-promote")
+        promote_url = f"/approvals/{approved.json()['id']}/promote"
+        monkeypatch.setattr(Providers, "ci", failed_ci)
+        blocked = post(promote_url, key="ci-failed")
+        assert blocked.json()["detail"]["code"] == "required_ci_failed"
+        monkeypatch.setattr(Providers, "ci", original_ci)
+        queued = post(promote_url, key="recheck-ci-at-worker")
+        assert queued.status_code == 202, queued.text
+        monkeypatch.setattr(Providers, "ci", failed_ci)
+        client.portal.call(drain)
+        abandoned = operation(queued.json()["deployment_id"])
+        assert abandoned["error"]["code"] == "required_ci_failed"
+        assert env("staging")["live"] is None
+        monkeypatch.setattr(Providers, "ci", original_ci)
+        promotion = post(promote_url, key="baseline-promote")
         assert promotion.status_code == 202, promotion.text
         live = promotion.json()["deployment_id"]
         client.portal.call(drain)

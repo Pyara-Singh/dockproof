@@ -5,33 +5,15 @@ staging with explicit approval. It records the live release and can restore a pr
 See the [release platform runbook](docs/releases.md) for the offline demo and hosted setup.
 The [hosted demo evidence](docs/hosted-demo-evidence.md) records two live promotions and a rollback that restored the first release in 41 seconds.
 
-The Guarded Coding Agent takes a requested change through review:
+## Release gate
 
-```text
-Coding request -> proposed diffs -> human-approved local commit -> GitHub pull request
-GitHub webhook -> evidence collection -> human review decision
-```
+- GitHub pull request events register an exact base and head commit.
+- Required GitHub Actions checks must pass for the exact head commit.
+- DockProof builds and verifies a live Render preview against the commit and image digest.
+- A reviewer approves the verified digest once. Staging receives that same image.
+- Release events preserve check runs, image identity, and deployment outcomes. Rollback redeploys a previously verified digest.
 
-The system is intentionally human-in-the-loop. It can draft code, collect evidence, create
-an approved local commit, and optionally push a branch, but it does not silently modify or
-merge a repository.
-
-## Features
-
-### Pull-request review
-
-- Receives signed GitHub `pull_request` webhooks.
-- Runs five independent review agents:
-  - Strategic alignment
-  - Scientific reproduction
-  - Security and quality
-  - Adversarial hardening
-  - Behavioral compatibility
-- Stores review evidence, findings, scores, and a final advisory decision.
-- Compares configured test commands on the base and pull-request commits.
-- Detects common test weakening, such as deleted or skipped tests.
-- Requires an explicit human approval or rejection in the dashboard.
-- Can optionally post an advisory evidence summary back to GitHub.
+The local Guarded Coding Agent can prepare changes for a pull request.
 
 ### Guarded Coding Agent
 
@@ -51,10 +33,10 @@ Next.js dashboard
        v
 FastAPI API + Server-Sent Events
        |
-       +--> LangGraph review orchestration
-       |      +--> five evidence agents
-       |      +--> SQLite or PostgreSQL
-       |      +--> local or S3-compatible evidence storage
+       +--> GitHub Actions check runs and image builds
+       +--> PostgreSQL release queue and audit trail
+       +--> Release worker
+       |      +--> Render preview, staging, and rollback
        |
        +--> Guarded Coding Agent
               +--> Gemini / OpenAI / Grok / Ollama
@@ -63,9 +45,8 @@ FastAPI API + Server-Sent Events
 
 ## Tech stack
 
-- Backend: Python 3.12, FastAPI, SQLAlchemy, Alembic, LangGraph
+- Backend: Python 3.12, FastAPI, SQLAlchemy, Alembic
 - Frontend: Next.js, React, JavaScript
-- Review execution: restricted Docker sandbox (optional for local review-only use)
 - Storage: SQLite for local development; PostgreSQL and S3-compatible storage supported
 - Queue: in-memory locally; Kafka/Redpanda supported for workers
 - AI providers: Gemini, OpenAI, Grok, Ollama, or deterministic mode
@@ -77,7 +58,6 @@ FastAPI API + Server-Sent Events
 - Python 3.12+
 - Node.js 22+
 - Git
-- Docker Desktop only when running sandboxed repository tests
 
 ### 1. Start the backend
 
@@ -109,8 +89,7 @@ Use **Run demo** in the dashboard. Demo reviews do not require GitHub, Docker, o
 
 ## Configure an AI provider
 
-The default `deterministic` provider performs rule-based review analysis but does not generate
-Coding Agent drafts. To use the Coding Agent, configure an LLM in your private `.env` file.
+Configure an LLM in your private `.env` file to generate Coding Agent drafts.
 
 ### Gemini
 
@@ -165,25 +144,16 @@ ensure the repository has an authenticated `origin` remote.
 For a permanent multi-user installation, deploy the API to a public host rather than using a
 local tunnel, and use a GitHub App instead of a personal token.
 
-## Configure repository tests
+## Configure required CI
 
-Commit `.dockproof.toml` to the repository's base branch. DockProof uses that trusted version
-for both base and pull-request test runs.
-
-```toml
-[test]
-commands = ["g++ -std=c++17 -Wall -Wextra hello.cpp -o /run/program", "/run/program"]
-
-[sandbox]
-image = "gcc:14"
-```
-
-See [`examples/dockproof.toml`](examples/dockproof.toml) for more starting points.
+Set `DOCKPROOF_RELEASE_REQUIRED_CHECKS` to the names of the required GitHub Actions jobs
+and run them on the candidate commit. The included public demo uses `dockproof-ci` on
+pushes to `demo/**`. See the [release runbook](docs/releases.md) for branch and worker configuration.
 
 ## Safety model
 
 - GitHub webhook signatures are verified when a webhook secret is configured.
-- Untrusted PR test execution runs in a network-disabled, read-only Docker sandbox.
+- CI runs in GitHub Actions. The release worker checks provider evidence before deploying.
 - The Coding Agent validates repository roots, paths, file extensions, and working-tree state.
 - Drafts remain in memory until a human approves selected files.
 - Remote push is off by default.
@@ -209,7 +179,7 @@ npm run build
 ## Project structure
 
 ```text
-dockproof/              FastAPI application, agents, sandbox, Coding Agent
+dockproof/              FastAPI application, release worker, Coding Agent
 web/                   Next.js dashboard
 tests/                 Backend test suite
 migrations/            Alembic database migrations
@@ -220,5 +190,5 @@ infra/                 Docker Compose, Helm, and Terraform deployment assets
 ## Status
 
 DockProof is a working local-first project and learning prototype. Before using it for
-organization-wide production review, deploy it to a persistent host, use a GitHub App,
-configure managed secrets, and use a hardened isolated runner for untrusted code.
+organization-wide production releases, deploy the worker to a persistent host and
+configure a GitHub App and managed secrets.

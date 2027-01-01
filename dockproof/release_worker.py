@@ -12,7 +12,6 @@ from sqlalchemy import and_, or_, select, update
 from dockproof.database import SessionFactory
 from dockproof.github import pull_request_from_webhook
 from dockproof.models import PullRequest, ReviewSession, ReviewStatus, utcnow
-from dockproof.orchestrator import ReviewOrchestrator
 from dockproof.release_models import (
     Delivery,
     Deployment,
@@ -39,6 +38,7 @@ from dockproof.releases import (
     lock_project,
     promotion_gate,
     record,
+    require_ci,
     reserve,
 )
 
@@ -56,7 +56,6 @@ class ReleaseWorker:
         self.settings = settings
         self.providers: Providers = providers
         self.id = worker_id or new_id()
-        self.reviews = ReviewOrchestrator(settings)
         self.job_id = None
 
     async def heartbeat(self) -> bool:
@@ -221,7 +220,6 @@ class ReleaseWorker:
             delivery = await db.get(Delivery, delivery_id)
             project = await db.get(Project, delivery.project_id)
         revision = await self.providers.revision(project, delivery.number)
-        diff = await self.providers.diff(project, delivery.number) if revision.open else ""
         latest = await self.providers.revision(project, delivery.number)
         if not same_revision(revision, latest):
             raise ProviderPending("revision_changed_during_evidence_fetch")
@@ -264,7 +262,7 @@ class ReleaseWorker:
                         "repository": {"full_name": project.repository},
                         "pull_request": revision.payload,
                     },
-                    diff,
+                    "",
                 )
                 pull = PullRequest(**data.model_dump())
                 db.add(pull)
@@ -282,9 +280,10 @@ class ReleaseWorker:
                 )
                 db.add(match)
             review = await db.get(ReviewSession, match.review_id)
-            run = review.status in {ReviewStatus.queued, ReviewStatus.running}
-        if run:
-            await self.reviews.run(match.review_id)
+            if review.status in {ReviewStatus.queued, ReviewStatus.running}:
+                review.status = ReviewStatus.awaiting_approval
+                review.summary = "Release gate tracks CI, preview and digest approval."
+                review.completed_at = utcnow()
 
     async def invalidate_preview(self, db, review_id):
         preview = await db.get(Environment, (PROJECT_ID, "preview"))
@@ -398,6 +397,9 @@ class ReleaseWorker:
     async def send_deploy(self, project, env, operation):
         if not future(operation.deadline):
             raise ProviderFailure("release_deadline_elapsed_before_deploy")
+        ci = await self.providers.ci(project, operation.head_sha) if operation.action == "promote" else None
+        if ci and ci.state == "unavailable":
+            raise ProviderPending("github_ci_unavailable")
         await self.validate_source(operation, project)
         if operation.action == "restore" and not self.providers.fake:
             await self.providers.verify_registry(project.image, operation.digest)
@@ -409,7 +411,9 @@ class ReleaseWorker:
                 raise LeaseLost
             if operation.action == "promote":
                 approval = await db.get(ReleaseApproval, operation.approval_id)
-                await promotion_gate(db, approval, fake=self.providers.fake)
+                snapshot = await promotion_gate(db, approval)
+                require_ci(ci, snapshot.head_sha, fake=self.providers.fake)
+                record(db, latest, "required_ci_verified", ci=ci.read())
             if operation.action == "preview":
                 check_snapshot(await db.get(ReviewSnapshot, operation.review_id))
                 if target.expires_at and not future(target.expires_at):
