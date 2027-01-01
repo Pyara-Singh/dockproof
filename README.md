@@ -1,194 +1,108 @@
 # DockProof
 
-DockProof reviews pull requests, builds previews, and promotes verified image digests to
-staging with explicit approval. It records the live release and can restore a previous version.
-See the [release platform runbook](docs/releases.md) for the offline demo and hosted setup.
-The [hosted demo evidence](docs/hosted-demo-evidence.md) records two live promotions and a rollback that restored the first release in 41 seconds.
+[![CI](https://github.com/Pyara-Singh/dockproof/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Pyara-Singh/dockproof/actions/workflows/ci.yml)
 
-## Release gate
+DockProof is a release gate for GitHub pull requests. It verifies CI for the exact commit, checks that a live preview serves that commit, and requires a reviewer to approve its image digest before deploying it to staging. If a release needs to be undone, DockProof redeploys a previously verified digest.
 
-- GitHub pull request events register an exact base and head commit.
-- Required GitHub Actions checks must pass for the exact head commit.
-- DockProof builds and verifies a live Render preview against the commit and image digest.
-- A reviewer approves the verified digest once. Staging receives that same image.
-- Release events preserve check runs, image identity, and deployment outcomes. Rollback redeploys a previously verified digest.
+[**Live demo**](https://dockproof-eta.vercel.app) · [**Verified release evidence**](docs/hosted-demo-evidence.md) · [**Setup and operations**](docs/releases.md)
 
-The local Guarded Coding Agent can prepare changes for a pull request.
+The hosted demo shows a sample release to visitors. Live deployment actions require an authorized GitHub account. The local demo runs the full workflow with simulated providers.
 
-### Guarded Coding Agent
+![DockProof brand card](docs/images/dockproof.png)
 
-- Accepts a plain-English request for an existing local Git repository.
-- Supports Gemini, OpenAI, Grok, Ollama, or deterministic analysis.
-- Produces file-by-file unified diffs before changing any source file.
-- Restricts edits to tracked, allow-listed source files inside configured folders.
-- Requires a clean working tree and explicit file selection before committing.
-- Creates a separate `dockproof/coding-...` branch for every approved change.
-- Pushes only when explicitly enabled in configuration and selected in the UI.
+## Verified results
 
-## Architecture
+| Hosted test | Result |
+| --- | --- |
+| Staging and rollback rehearsal | Two synthetic changes reached live staging. Rollback restored the baseline digest in **41 seconds**, and the staging endpoint returned the original commit. [Deployment evidence](docs/hosted-demo-evidence.md#second-release-and-live-rollback) |
+| Exact-commit release gate | GitHub Actions passed on demo PR #4's exact head SHA. The Render preview passed its health check and served the same SHA from the verified image. [CI and preview evidence](docs/hosted-demo-evidence.md#exact-commit-release-gate) |
 
-```text
-Next.js dashboard
-       |
-       v
-FastAPI API + Server-Sent Events
-       |
-       +--> GitHub Actions check runs and image builds
-       +--> PostgreSQL release queue and audit trail
-       +--> Release worker
-       |      +--> Render preview, staging, and rollback
-       |
-       +--> Guarded Coding Agent
-              +--> Gemini / OpenAI / Grok / Ollama
-              +--> local Git branch and commit after approval
+The staging and rollback rehearsal predates the current gate. The current gate ran through live preview on PR #4, and the automated release test covers staging, rollback, and CI failures.
+
+## How it works
+
+1. **Register the revision.** A signed pull request webhook records the base and head commits in PostgreSQL.
+2. **Verify CI and preview.** DockProof checks the configured GitHub Actions jobs against the head SHA. The worker builds an image, deploys it to Render, and verifies the digest, health check, and live revision.
+3. **Approve and promote.** The reviewer approves the exact preview digest. DockProof rechecks CI and revision eligibility before the worker submits the same image to staging. A new commit or an expired preview invalidates the approval for promotion.
+4. **Restore from release history.** The dashboard shows the destination revision and digest before rollback. The worker verifies the restored staging version.
+
+```mermaid
+flowchart LR
+    GH["GitHub PR and Actions"] --> API["FastAPI release gate"]
+    UI["Next.js dashboard"] --> API
+    API --> DB[("PostgreSQL queue and audit trail")]
+    DB <--> W["Release worker"]
+    W --> IMG["GitHub Container Registry"]
+    W --> P["Render preview"]
+    W --> S["Render staging and rollback"]
 ```
 
-## Tech stack
+The release queue stores provider submission attempts so the worker can reconcile an ambiguous response without issuing a duplicate deployment. Each promotion records the build, approval, CI runs, and resolved image. [Architecture decisions](docs/architecture.md)
 
-- Backend: Python 3.12, FastAPI, SQLAlchemy, Alembic
-- Frontend: Next.js, React, JavaScript
-- Storage: SQLite for local development; PostgreSQL and S3-compatible storage supported
-- Queue: in-memory locally; Kafka/Redpanda supported for workers
-- AI providers: Gemini, OpenAI, Grok, Ollama, or deterministic mode
+## Run the local demo
 
-## Quick start
+Requires **Python 3.12+**, **Node.js 22+**, and Git. The simulated workflow uses SQLite and does not require provider credentials.
 
-### Prerequisites
+From the repository root, create a virtual environment and install the backend.
 
-- Python 3.12+
-- Node.js 22+
-- Git
-
-### 1. Start the backend
-
-```powershell
-cd C:\path\to\dockproof
-Copy-Item .env.example .env
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
+```sh
+python -m venv .venv
+source .venv/bin/activate
 python -m pip install -e ".[dev]"
-python -m dockproof.cli serve --reload
+cp .env.example .env
 ```
 
-The API is available at `http://127.0.0.1:8000`.
+On Windows PowerShell, activate with `.\.venv\Scripts\Activate.ps1` and copy the file with `Copy-Item .env.example .env`.
 
-### 2. Start the dashboard
+Set these values in `.env`.
 
-```powershell
-cd C:\path\to\dockproof\web
-Copy-Item .env.example .env.local
-npm install
+```dotenv
+DOCKPROOF_RELEASE_PROVIDER=fake
+DOCKPROOF_PREVIEW_TTL_MINUTES=1
+```
+
+Start the API, worker, and web app in separate terminals. Activate the same virtual environment for the worker.
+
+```sh
+# Repository root
+alembic upgrade head
+python -m dockproof.cli serve
+
+# Repository root, in a second terminal
+python -m dockproof.worker
+
+# In a third terminal
+cd web
+npm ci
 npm run dev
 ```
 
-Open `http://localhost:3000`.
+Open [localhost:3000](http://localhost:3000), select **Start local demo session**, then choose **Baseline**. Deploy the preview, approve its digest, and promote it. After the preview expires and cleanup finishes, repeat with **Updated release**. Open **Environments** and select **Restore previous release** to verify rollback.
 
-### 3. Run a demo
+## Tests and project layout
 
-Use **Run demo** in the dashboard. Demo reviews do not require GitHub, Docker, or an API key.
-
-## Configure an AI provider
-
-Configure an LLM in your private `.env` file to generate Coding Agent drafts.
-
-### Gemini
-
-```env
-DOCKPROOF_LLM_PROVIDER=gemini
-DOCKPROOF_GEMINI_API_KEY=your_private_key
-DOCKPROOF_GEMINI_MODEL=gemini-3.5-flash
-DOCKPROOF_GEMINI_URL=https://generativelanguage.googleapis.com/v1beta/models
-```
-
-Restart the backend after changing `.env`. Never commit `.env` or share API keys.
-
-### Other providers
-
-`.env.example` includes settings for Ollama, OpenAI, and Grok. Select the provider with
-`DOCKPROOF_LLM_PROVIDER` and set the matching local API key or Ollama server configuration.
-
-## Use the Coding Agent
-
-1. Clone or choose a clean local Git repository.
-2. Enable the feature in `.env`:
-
-   ```env
-   DOCKPROOF_CODING_AGENT_ENABLED=true
-   DOCKPROOF_CODING_ALLOWED_ROOTS=C:\Users\your-name\Documents\projects
-   DOCKPROOF_CODING_AUTO_PUSH=false
-   ```
-
-3. Restart the backend and open **Coding agent** in the dashboard.
-4. Enter the repository's absolute local path and a request.
-5. Select **Draft changes** and inspect every proposed diff.
-6. Select only the files you approve and choose **Commit selected files locally**.
-
-The agent creates a local branch and commit only after your approval. To allow the optional
-**Commit and push** action, set `DOCKPROOF_CODING_AUTO_PUSH=true`, restart the backend, and
-ensure the repository has an authenticated `origin` remote.
-
-## Review a real GitHub pull request
-
-1. Run the backend locally.
-2. Create a public HTTPS tunnel to port `8000` during local development, for example with ngrok.
-3. In GitHub repository settings, add a webhook:
-
-   ```text
-   https://YOUR-PUBLIC-URL/api/v1/webhooks/github
-   ```
-
-4. Select `application/json` and the **Pull requests** event.
-5. Set `DOCKPROOF_GITHUB_WEBHOOK_SECRET` to the exact same secret used in GitHub.
-6. Open or update a pull request, then inspect it in **Review queue**.
-
-For a permanent multi-user installation, deploy the API to a public host rather than using a
-local tunnel, and use a GitHub App instead of a personal token.
-
-## Configure required CI
-
-Set `DOCKPROOF_RELEASE_REQUIRED_CHECKS` to the names of the required GitHub Actions jobs
-and run them on the candidate commit. The included public demo uses `dockproof-ci` on
-pushes to `demo/**`. See the [release runbook](docs/releases.md) for branch and worker configuration.
-
-## Safety model
-
-- GitHub webhook signatures are verified when a webhook secret is configured.
-- CI runs in GitHub Actions. The release worker checks provider evidence before deploying.
-- The Coding Agent validates repository roots, paths, file extensions, and working-tree state.
-- Drafts remain in memory until a human approves selected files.
-- Remote push is off by default.
-- LLM output is parsed as data and never directly controls shell commands or orchestration.
-- Secrets belong in local environment variables or a secret manager, never Git.
-
-## Verification
-
-Run backend checks:
-
-```powershell
+```sh
 python -m ruff check dockproof tests
 python -m pytest -q
-```
-
-Run the frontend production build:
-
-```powershell
+python -m unittest discover -s demo-repo
 cd web
+npm ci
 npm run build
 ```
 
-## Project structure
+| Path | Contents |
+| --- | --- |
+| [`dockproof/`](dockproof/) | FastAPI control plane, CI policy, release worker, and provider adapters |
+| [`web/`](web/) | Next.js release dashboard |
+| [`migrations/`](migrations/) | Alembic database migrations |
+| [`demo-repo/`](demo-repo/) | Synthetic app and GitHub Actions workflows for a hosted rehearsal |
+| [`tests/`](tests/) | CI policy and release lifecycle tests |
 
-```text
-dockproof/              FastAPI application, release worker, Coding Agent
-web/                   Next.js dashboard
-tests/                 Backend test suite
-migrations/            Alembic database migrations
-examples/              Repository test configuration examples
-infra/                 Docker Compose, Helm, and Terraform deployment assets
-```
+Hosted setup uses Vercel, Render, Neon PostgreSQL, and a worker on the operator machine. The runbook covers bootstrap, credentials, deployment verification, and recovery. [Hosted setup](docs/releases.md#register-the-hosted-demo)
 
-## Status
+<details>
+<summary>Local coding agent</summary>
 
-DockProof is a working local-first project and learning prototype. Before using it for
-organization-wide production releases, deploy the worker to a persistent host and
-configure a GitHub App and managed secrets.
+For local development, the optional coding agent proposes diffs in a configured Git repository and commits only selected changes after approval. Configure an LLM and `DOCKPROOF_CODING_ALLOWED_ROOTS` in `.env`, set `DOCKPROOF_CODING_AGENT_ENABLED=true`, and open **Coding agent**. Optional remote push is disabled by default. [Example configuration](.env.example)
+
+</details>
