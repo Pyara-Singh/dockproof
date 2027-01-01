@@ -79,3 +79,31 @@ test. This run used the existing free services and operator-hosted worker.
 [Required CI job](https://github.com/Pyara-Singh/PR2-demo/actions/runs/53094475973/job/164413262760) ·
 [Candidate image build](https://github.com/Pyara-Singh/PR2-demo/actions/runs/53142629668) ·
 [Staging version](https://pr2-staging-dkbn.onrender.com/version)
+
+## Live rehearsal after the staging history fix
+
+On January 1, 2027 UTC, the hosted dashboard and API ran the staging history fix
+from commit `b6fdc5e`.
+GitHub delivered the opened event for demo PR #5, and `dockproof-ci` passed for its
+exact head commit. The preview served that revision. A human approved the image
+digest, and DockProof verified CI and the live preview again before promoting
+the same image to staging. [Deployed fix](https://github.com/Pyara-Singh/dockproof/commit/b6fdc5e57dc5986acef4fa1494896b42ea0b9249)
+
+| Operation | Verified revision | Render resolved image digest | Request to verification |
+| --- | --- | --- | --- |
+| [Preview](https://dashboard.render.com/web/srv-dcp9s4ajnfac73cjisi0/deploys/dep-dcrvcenb9u1s73bu6t90) | `01d0152b91ed0ddd2f0882dc22bab227b65ca782` | `sha256:6ca672a85ff6404d7e0bd9b83f8f876b2d730ae7c920a8626dc47e5863202ae2` | 245.92 sec |
+| [Staging promotion](https://dashboard.render.com/web/srv-dcp9s4ajnfac73cjisk0/deploys/dep-dcrvg7qjnfac73a757sg) | `01d0152b91ed0ddd2f0882dc22bab227b65ca782` | `sha256:6ca672a85ff6404d7e0bd9b83f8f876b2d730ae7c920a8626dc47e5863202ae2` | 66.76 sec |
+| [Staging rollback](https://dashboard.render.com/web/srv-dcp9s4ajnfac73cjisk0/deploys/dep-dcrvgvijnfac73a77cp0) | `731ded33d281d1f66781902caeacaf0a0e6222c5` | `sha256:d998ad9e3b7a1311aef095b5cd5443617d5aabc9a474e57acd0a2f997010528b` | 45.49 sec |
+
+The public staging endpoint independently served the candidate and then the
+baseline, with `{"ok": true}` from `/healthz` in both cases. Render resolved the
+rollback to the same digest staging used before the test. Timings come from
+DockProof's queued and verified events. The rehearsal used the existing free
+services and operator-hosted worker. [Demo PR #5](https://github.com/Pyara-Singh/PR2-demo/pull/5) ·
+[Required CI job](https://github.com/Pyara-Singh/PR2-demo/actions/runs/53182741633/job/164689971824) ·
+[Candidate image build and manifest](https://github.com/Pyara-Singh/PR2-demo/actions/runs/53183462384)
+
+An isolated local test simulated a staging deployment failure while the previous release
+stayed healthy. Reloading the review still showed the failed attempt, its
+reason, and the verified fallback. All 39 automated tests passed, along with
+GitHub's PostgreSQL and frontend build jobs. [Fix CI](https://github.com/Pyara-Singh/dockproof/actions/runs/53182336472)
