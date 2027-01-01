@@ -45,6 +45,12 @@ showed a single release verdict and required a digest approval for staging. The 
 sections record the staging and rollback exercises that preceded this gate update.
 [Demo PR](https://github.com/Pyara-Singh/PR2-demo/pull/4) · [Required CI job](https://github.com/Pyara-Singh/PR2-demo/actions/runs/53094475973/job/164413262760) · [Image build](https://github.com/Pyara-Singh/PR2-demo/actions/runs/53095277877)
 
+Render resolved the preview to
+`sha256:1c6ce4c712c3f8f6660f06e8fa460ba04baa772ee683506095ee6551ca3abefc`.
+Independent requests to the preview returned `{"ok": true}` from `/healthz`
+and the exact PR head from `/version`.
+[Render deploy](https://dashboard.render.com/web/srv-dcp9s4ajnfac73cjisi0/deploys/dep-dcrjni7lot8c73fc1prg) · [Preview version](https://pr2-preview-dkbn.onrender.com/version)
+
 The automated release test exercises preview, digest approval, staging, and rollback.
 It also verifies that failed or unavailable CI blocks approval, that a result for a
 different commit is rejected, and that failure after queueing blocks the worker before
